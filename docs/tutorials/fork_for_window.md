@@ -5,7 +5,7 @@ description: "Using fork as a workaround for window functions to do per-group se
 layout: default
 nav_order: 4
 parent: Tutorials
-superdb_version: "0.4.0"
+superdb_version: "0.5.0"
 last_updated: "2026-10-31"
 ---
 

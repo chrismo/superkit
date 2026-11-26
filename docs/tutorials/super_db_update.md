@@ -5,14 +5,15 @@ description: "Workarounds for updating data in a SuperDB database table."
 layout: default
 nav_order: 11
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Updating Data in a Database
 
 As of v0.4.0, a SuperDB database supports SQL `CREATE TABLE`, `INSERT INTO`,
-and `DROP TABLE`, but not `UPDATE` or `DELETE` statements. (In-place updates
+and `DROP TABLE`, but not `UPDATE` or `DELETE` statements (still true in
+v0.5.0). (In-place updates
 are tracked in [GitHub Issue #4024](https://github.com/brimdata/super/issues/4024).)
 Until then, an update is a separate `load` and `delete`.
 
@@ -20,8 +21,11 @@ Do a **load-then-delete**: if the delete fails you're left with duplicate data,
 which you can clean up. A delete-then-load that fails partway leaves you with
 no data at all.
 
-> Database _pools_ were renamed _tables_ in v0.4.0, and databases from earlier
-> releases can't be opened. See the [upgrade guide](../zq-to-super-upgrades/).
+> Database _pools_ were renamed _tables_ in v0.4.0. Each release since has
+> changed the on-disk format, so a database made by an earlier release can't be
+> opened (v0.5.0 reports `version mismatch: expected 2.0, found 1.0` for a
+> v0.4.0 database). Reload it from the original data. See the
+> [upgrade guide](../zq-to-super-upgrades/).
 
 ## Setup
 
@@ -116,5 +120,5 @@ super db -attach ./mydb -s -c "
 super --version
 ```
 ```mdtest-output
-Version: v0.4.0
+Version: v0.5.0
 ```

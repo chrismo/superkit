@@ -5,7 +5,7 @@ description: "Tutorial on using the grok function for text parsing in SuperDB."
 layout: default
 nav_order: 5
 parent: Tutorials
-superdb_version: "0.4.0"
+superdb_version: "0.5.0"
 last_updated: "2026-10-31"
 ---
 
@@ -162,5 +162,5 @@ error({message:"grok: value does not match pattern",on:"foo"})
 super --version
 ```
 ```mdtest-output
-Version: v0.4.0
+Version: v0.5.0
 ```

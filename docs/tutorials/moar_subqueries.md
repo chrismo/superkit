@@ -5,8 +5,8 @@ description: "Additional subquery patterns including collect-first, fork, and fu
 layout: default
 nav_order: 10
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Moar Subqueries
@@ -31,7 +31,7 @@ from data.json
     | head 10
     | values table
   ]
-| unnest {top_ten, data} into (
+| unnest data with top_ten into (
     where data.table in top_ten
     | values data
   )
@@ -39,8 +39,9 @@ from data.json
 | sort table, bucket
 ```
 
-`unnest {top_ten, data} into (...)` pairs each element of `data` with the
-`top_ten` array, so the filter can see both. (A plain `unnest data` emits only
+`unnest data with top_ten into (...)` pairs each element of `data` with the
+`top_ten` array, so the filter can see both. (Before v0.5.0 this was written
+`unnest {top_ten, data}`; that two-field record form is now an error.) (A plain `unnest data` emits only
 the elements of `data`, which leaves `top_ten` out of scope.) The
 `ts::timestamp` cast is needed because JSON timestamps arrive as strings, and
 `bucket()` requires a `timestamp` or `duration`.
