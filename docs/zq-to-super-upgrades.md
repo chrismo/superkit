@@ -552,8 +552,33 @@ These are now compile errors:
   ```
 
 - **`LIKE` on a non-string** (`expected type string`); v0.4.0 gave `false`
-- **`ok()` around a field no input can have**, e.g. `ok({a:1}.b)`
+- **`ok()` or `?.` around a field no input can have**, e.g. `ok({a:1}.b)`
   (`no such field "b"`); v0.4.0 gave `none`
+
+The last one breaks the v0.4.0 idiom for tolerating a missing field. Over a
+statically typed file (SUP, BSUP, Parquet, Arrow) where **no** record has
+`threat`, `ok(threat) ?? ""` used to give `""` and now fails to compile. It
+still works when at least one record has the field. To handle both cases, test
+for the field with the new `has()` first:
+
+```
+-- tor.sup: {id:1,event:"tor"}   (no record has threat)
+values {id, threat: ok(threat) ?? ""}
+-- v0.4.0: {id:1,threat:""}
+-- v0.5.0: no such field "threat"
+
+values {id, threat: has(this, "threat") ? ok(threat) ?? "" : ""}
+-- v0.5.0: {id:1,threat:""}, and the real value where a record has it
+
+-- as a reusable function
+fn get(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
+values {id, threat: get(this, "threat", "")}
+```
+
+`where has(this, "threat")` keeps only records with the field; `is_ok(threat)`
+can't be used for that when no input has it. JSON and stdin input are
+dynamically typed, so none of this bites there, and `-dynamic` turns off static
+checking for any input, bringing back the lenient behavior.
 
 ### Outer joins: the unmatched side may be missing (breaking)
 
@@ -849,7 +874,7 @@ filter with `where is_ok(x)`.
 | `missing(x)`    | `not is_ok(x)`                     |
 | `quiet(x)`      | `ok(x)` (returns `none` on error)  |
 | `error("quiet")`| no special handling any more       |
-| `['x'] in fields(this)` | `is_ok(x)`                  |
+| `['x'] in fields(this)` | `is_ok(x)`; v0.5.0+: `has(this, "x")` (see [v0.5.0](#stricter-static-type-checking-breaking)) |
 | `grep('x', typeof(this)::string) ? x : d` | `coalesce(ok(x), d)` |
 
 `exists()` is not a replacement for `has()`: it returns `true` for a missing
