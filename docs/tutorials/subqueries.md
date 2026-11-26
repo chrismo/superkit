@@ -5,8 +5,8 @@ description: "Examples of correlated subqueries and derived table patterns in Su
 layout: default
 nav_order: 7
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Subqueries
@@ -67,9 +67,9 @@ super -s -c '
   collect(this)
   | {data: this}
   | maxes:=[unnest this.data | foo:=max(foo) by date | values {date,foo}]
-  | unnest {this.maxes, this.data} into (
-      where {this.data.date, this.data.foo} in this.maxes
-      | values this.data
+  | unnest data with maxes into (
+      where {date:data.date, foo:data.foo} in maxes
+      | values data
     )' data.json
 ```
 ```mdtest-output
@@ -259,11 +259,15 @@ super -static -s -c '
 {id:4,date:"2025-02-28",score:9,user_id:103,name:"Sprocket"}
 ```
 
-The piped approach also works — filter first, then join to get usernames:
+The piped approach also works — filter first, then join to get usernames.
+The SQL subquery goes in square brackets, which collects its rows into an
+array for `in` to search. (In v0.5.0, a parenthesized SQL subquery with
+`GROUP BY` on the right of `in` fails to compile with
+`none|{...}: none not handled`.)
 ```mdtest-command
 super -s -c '
   from "scores.json"
-  | where score in (select max(score), date from "scores.json" group by date)
+  | where {date,score} in [select date, max(score) as score from "scores.json" group by date]
   | inner join (from "users.json") on left.user_id=right.user_id
   | select left.id, left.date, left.score, right.name
   | sort id'
@@ -282,5 +286,5 @@ super -s -c '
 super --version
 ```
 ```mdtest-output
-Version: v0.4.0
+Version: v0.5.0
 ```

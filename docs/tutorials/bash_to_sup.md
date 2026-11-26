@@ -5,7 +5,7 @@ description: "Getting raw text safely from Bash into SuperDB without manual esca
 layout: default
 nav_order: 1
 parent: Tutorials
-superdb_version: "0.4.0"
+superdb_version: "0.5.0"
 last_updated: "2026-10-31"
 ---
 
