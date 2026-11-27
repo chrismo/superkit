@@ -1,4 +1,19 @@
 {
+    date: "2026-11-26",
+    version: "0.5.0",
+    super_version: "v0.5.0",
+    items: [
+        "docs: update all docs, tutorials, and recipes to target SuperDB v0.5.0; every mdtest and doc example re-run against the v0.5.0 release binary",
+        "docs: add v0.5.0 breaking changes to upgrade guide (BSUP/database version mismatch, non-polymorphic comparisons, stricter static typing, outer-join missing side, unnest two-field record removed, grep() case-sensitive, SQL VALUES column1/column2, none dropped from output)",
+        "docs: upgrade guide and expert guide cover ok(x) ?? default failing to compile when no input has x, with the has(this, \"x\") ? ok(x) ?? d : d idiom and -dynamic (#91, #92)",
+        "docs: add v0.5.0 features to expert guide (type assertions, match, type narrowing, has(), supertypeof(), type constructors, record/map casts, materialized subqueries, output in subqueries, from delim, -- - args, super db mcp)",
+        "docs: document v0.5.0 known issues (y?:none literal panic still present, in (select ... group by) compile error, record to map{string:any} cast drops entries, full outer join)",
+        "docs: mark v0.4.0 known issues fixed in v0.5.0 (timestamp subtraction #103, JSON reader number split #102, bucket() on constants)",
+        "fix: tutorials use unnest arr with x instead of the removed unnest {x, arr} form (unnest, subqueries, moar_subqueries, chess-tiebreaks)",
+        "fix: expert guide examples that were already broken (int64() call, SELECT with a file argument, record spreads with [...], double-parenthesized rounding)"
+    ]
+}
+{
     date: "2026-10-31",
     version: "0.4.0",
     super_version: "v0.4.0",
