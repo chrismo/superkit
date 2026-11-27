@@ -677,7 +677,7 @@ values (1,2)
   a map has a key. This is not the `has(x)` removed in v0.4.0; for "does this
   expression have a value", keep using `is_ok(x)`
 - **Record/map casts:** `{a:1}::map{string:int64}` is `map{"a":1}`, and a map
-  casts back to a record
+  casts back to a record (see Known issues for `map{string:any}`)
 - `supertypeof()` (the type including fusion types, which `typeof()` leaves
   out) and type constructors: `array_type()`, `map_type()`, `record_type()`,
   `union_type()`, `option_type()`, and more
@@ -699,6 +699,10 @@ Observed while updating this guide:
   compile: `where score in (select max(score) from "f.json" group by date)`
   gives `none|{max:any}: none not handled`. Use an array subquery,
   `in [select ...]`, or a piped subquery, `in (from "f.json" | ...)`
+- Casting a record whose fields have different types to `map{string:any}`
+  gives an empty map: `{a:1,b:"x"}::map{string:any}` is
+  `map{}::map{string:int64|string}`. Name the value type instead:
+  `::map{string:int64|string}` gives `map{"a":1,"b":"x"}`
 - `full outer join` still behaves like a left join
   ([#6310](https://github.com/superdb/super/issues/6310))
 
