@@ -5,7 +5,7 @@ description: "Examples of outer joins, anti joins, and full outer joins in Super
 layout: default
 nav_order: 6
 parent: Tutorials
-superdb_version: "0.4.0"
+superdb_version: "0.5.0"
 last_updated: "2026-10-31"
 ---
 
@@ -76,5 +76,5 @@ super -s -c "select * from za.sup as za
 super --version
 ```
 ```mdtest-output
-Version: v0.4.0
+Version: v0.5.0
 ```

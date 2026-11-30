@@ -5,8 +5,8 @@ description: "End-to-end tutorial parsing PGN chess data to find tie-break games
 layout: default
 nav_order: 2
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Chess Tiebreaks
@@ -148,8 +148,8 @@ plus one tie-breaker between Gukesh and Wei:
 ```mdtest-command
 super -s -c "
   split(pairing, ' ')
-  | unnest {pairing:this, player:this} into (
-      unnest {player: this.player, opponent: pairing} into (
+  | unnest player:=this with pairing:=this into (
+      unnest opponent:=pairing with player into (
         where player != opponent
         | cut player, opponent
       )
@@ -180,19 +180,24 @@ The `unnest ... into` syntax is powerful but takes some unpacking:
 
 1. **`split(pairing, ' ')`** turns `"Giri Gukesh"` into `["Giri", "Gukesh"]`
 
-2. **First unnest**: `unnest {pairing:this, player:this} into (...)`
-   - Keeps the full array as `pairing`
-   - Unnests each element as `player`
+2. **First unnest**: `unnest player:=this with pairing:=this into (...)`
+   - Unnests each element of the array, naming it `player`
+   - The `with` clause copies the full array along as `pairing`
    - For `["Giri", "Gukesh"]` this produces two records:
-     - `{pairing: ["Giri", "Gukesh"], player: "Giri"}`
-     - `{pairing: ["Giri", "Gukesh"], player: "Gukesh"}`
+     - `{player: "Giri", pairing: ["Giri", "Gukesh"]}`
+     - `{player: "Gukesh", pairing: ["Giri", "Gukesh"]}`
 
-3. **Second unnest**: `unnest {player: this.player, opponent: pairing} into (...)`
-   - Preserves `player` from the outer record
+3. **Second unnest**: `unnest opponent:=pairing with player into (...)`
    - Unnests `pairing` array elements as `opponent`
-   - For `{pairing: ["Giri", "Gukesh"], player: "Giri"}` this produces:
-     - `{player: "Giri", opponent: "Giri"}`
-     - `{player: "Giri", opponent: "Gukesh"}`
+   - Carries `player` from the outer record along with each one
+   - For `{player: "Giri", pairing: ["Giri", "Gukesh"]}` this produces:
+     - `{opponent: "Giri", player: "Giri"}`
+     - `{opponent: "Gukesh", player: "Giri"}`
+
+> Before v0.5.0 this was written with a two-field record,
+> `unnest {pairing:this, player:this} into (...)`, where the second field was
+> the one unnested. v0.5.0 dropped that special case; the unnested element now
+> comes first and the `with` values follow it.
 
 4. **`where player != opponent`** filters out self-matches
 
@@ -206,8 +211,8 @@ more than once:
 ```mdtest-command
 super -s -c "
   split(pairing, ' ')
-  | unnest {all_pairings:this, player:this} into (
-      unnest {player: this.player, opponent: all_pairings} into (
+  | unnest player:=this with all_pairings:=this into (
+      unnest opponent:=all_pairings with player into (
         where player != opponent
         | cut player, opponent
       )
@@ -229,5 +234,5 @@ super -s -c "
 super --version
 ```
 ```mdtest-output
-Version: v0.4.0
+Version: v0.5.0
 ```

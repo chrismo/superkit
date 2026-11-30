@@ -4,8 +4,8 @@ name: superdb-expert
 description: "Expert guide for SuperDB queries and data transformations. Covers syntax, patterns, and best practices."
 layout: default
 nav_order: 2
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # SuperDB Expert Guide
@@ -44,6 +44,12 @@ binary rather than relying on old Zed/zq examples.
   - `-static` statically type-checks all inputs; `-dynamic` turns it off
   - `-unbuffered` flushes each result as soon as it's ready
   - `-fusion` shows fusion values in SUP output (otherwise auto-defused)
+  - `-csv.delim ';'` sets the CSV field delimiter
+  - `-json.inputcapbytes` caps the bytes of JSON input per batch (v0.5.0+;
+    16 MB by default) so inputs with large values use less memory
+- BSUP files and databases written by v0.4.0 or earlier can't be read by
+  v0.5.0 (`version mismatch: expected 2.0, found 1.0`). Regenerate them from
+  their sources
 
 #### Input format comes from the file extension (v0.4.0+)
 
@@ -106,6 +112,18 @@ compile-time error (`field may be missing (consider ok())`); see
 - Type casting: `cast(myvar, <int64>)` may require either `-s` or `-f line` for clean output.
 - Method-style calls work (v0.4.0+): `s.trim().upper()` is `upper(trim(s))`,
   and `s.split(",")` is `split(s, ",")`
+- `values (expr)` is a SQL `VALUES` tuple, not a parenthesized expression:
+  `values (1+2)` is `{column1:3}` (v0.5.0+; the column was `c0` before). Write
+  `values 1+2`, or parenthesize only part of the expression
+
+3. **Comparisons are type-checked (v0.5.0+)**: comparing values of different
+   types is no longer just `false`. `1 == "a"` is a compile error
+   (`type mismatch: int64 == string`) and, when the types aren't known until
+   run time, an error value. Numbers still compare across types (`1 == 1.0`
+   is `true`). `compare(a, b)` still accepts any two types. Other new compile
+   errors: arithmetic on a union with a non-numeric member (see
+   [type assertions](#type-assertions-match-and-narrowing-v050)) and `LIKE` on
+   a non-string (`expected type string`).
 
 ## Language Syntax Reference
 
@@ -218,6 +236,21 @@ Flattens arrays into individual elements:
 # Query: unnest this
 # Output: 1, 2, 3
 ```
+
+To carry other values along with each element, use `with` (v0.5.0+). The
+element comes first, and `:=` names it:
+
+```
+values {id:1,a:[1,2]} | unnest a with id
+-- => {a:1,id:1}
+-- => {a:2,id:1}
+values {id:1,a:[1,2]} | unnest item:=a with id
+-- => {item:1,id:1}
+-- => {item:2,id:1}
+```
+
+v0.5.0 no longer treats a two-field record specially: the old
+`unnest {id,a}` is now an error (`unnest value must be an array or set`).
 
 #### switch
 
@@ -342,7 +375,7 @@ super -s data.json
 echo '{"a":1,"b":2}' | super -s -c "put c:=a+b | drop a" -
 
 # Type conversion with clean output
-super -f line -c "int64(123.45)"
+super -f line -c "values 123.45::int64"
 ```
 
 ### Complex Pipelines
@@ -387,15 +420,18 @@ Traditional SQL syntax works seamlessly with SuperDB:
 
 #### Traditional SELECT queries
 ```bash
-super -s -c "SELECT * FROM users WHERE age > 21" users.json
+super -static -s -c "SELECT * FROM users.json WHERE age > 21"
 ```
+
+Name the file in `FROM` (a `FROM` can't also take input from a file argument),
+and add `-static` for `SELECT *` on JSON input.
 
 #### CTEs (Common Table Expressions)
 ```bash
-super -s -c "
+super -static -s -c "
 WITH recent_orders AS (
   SELECT customer_id, order_date, total
-  FROM orders
+  FROM orders.json
   WHERE order_date >= '2024-01-01'
 ),
 customer_totals AS (
@@ -404,10 +440,10 @@ customer_totals AS (
   GROUP BY customer_id
 )
 SELECT c.name, ct.yearly_total
-FROM customers c
+FROM customers.json c
 JOIN customer_totals ct ON c.id = ct.customer_id
 WHERE ct.yearly_total > 1000;
-" orders.json
+"
 ```
 
 #### Mixed SQL and pipe syntax
@@ -417,7 +453,7 @@ SELECT name, processed_date
 FROM ( from logs.json | ? 'error' | put processed_date:=now() )
 WHERE processed_date IS NOT NULL
 ORDER BY processed_date DESC;
-" logs.json
+"
 ```
 
 #### Joins
@@ -430,7 +466,8 @@ echo '{id:1,person_id:1,exercise:"tango"}
 {id:3,person_id:2,exercise:"jogging"}
 {id:4,person_id:2,exercise:"cooking"}' > exercises.sup
 
-# joins supported: left, right, inner, anti (full outer still behaves like left)
+# joins supported: left, right, inner, anti
+# FULL OUTER JOIN isn't supported yet and silently behaves like LEFT (v0.5.0)
 # -static is needed because people.json is a dynamic (JSON) input
 super -static -s -c "
   select * from people.json people
@@ -447,13 +484,29 @@ super -static -s -c "
 "
 ```
 
+In the pipe `join` operator, an outer join emits `{left:L}` or `{right:R}`
+for unmatched values, and as of v0.5.0 the unmatched side is typed as possibly
+missing. A bare `right.c` after a `left join` is a compile error
+(`field may be missing (consider ok() or ?.)`); it was
+`error("no such field right")` at run time. Use `?.` or `ok()`:
+
+```
+values 1,2,3
+| left join (values {k:2,c:"red"}) on left=right.k
+| values {n:left, c:this?.right?.c ?? "none"}
+| sort n
+-- => {n:1,c:"none"}
+-- => {n:2,c:"red"}
+-- => {n:3,c:"none"}
+```
+
 #### WHERE Clause Tips
 
 ##### Negation
 
-`where !(this in $json)` is invalid!
-
-`where not (this in $json)` is valid!
+Both `where !(this in $json)` and `where not (this in $json)` are valid
+SuperSQL, but inside a double-quoted bash string in an interactive shell `!`
+triggers history expansion. Prefer `not`.
 
 ### Tips
 
@@ -542,15 +595,34 @@ Key distinction between Records and Maps:
 - `map{"a":1}` is a Map (literal primitive keys). Before v0.4.0 this was
   written `|{"a":1}|`
 - `set[1,2]` is a Set. Before v0.4.0 this was written `|[1,2]|`
-- `put` and spread only work with Records, not Maps or Unions
+- `put` and spread only work with Records, not Maps. Spreading a union of
+  record types works as of v0.5.0 (`{...this, c:2}`); `put` on one still
+  errors with `put: not a record`
 - Map keys must be literal primitive types
 - `collect_map` requires a Map Expression argument — use `map{key:val}` syntax,
   not a Record expression
 - `keys()` and `values()` return the keys and values of a record or a map
+- `has(r, "f")` tests whether a record (or record type) has a field or a map
+  has a key (v0.5.0+)
 
 ### Converting Map to Record
 
-Maps and Records are separate types. To build a Record from key/value rows,
+Maps and Records are separate types. As of v0.5.0 a cast converts between
+them: a map with string keys casts to a record type, and a record casts to a
+`map{string:T}`:
+
+```
+values map{"a":1,"b":2}::{a:int64,b:int64}
+-- => {a:1,b:2}
+values {a:1,b:"x"}::map{string:int64|string}
+-- => map{"a":1,"b":"x"}
+```
+
+Name the value type of the map. In v0.5.0, casting a record whose fields have
+different types to `map{string:any}` gives an empty map
+(`map{}::map{string:int64|string}`), so spell out the union instead.
+
+To build a Record from key/value rows,
 collect `{path,value}` pairs and `unflatten` them:
 
 ```
@@ -601,6 +673,36 @@ values {arn:"arn:aws:kms:us-east-1:000000000000:key/abc123"}
 
 Direct indexing also works: `put region:=split(this.arn, ':')[3]`
 
+As of v0.5.0, a pipe subquery that produces no values is `none` (it was
+`null`), so its field disappears. An array subquery `[...]` gives `[]`, and a
+SQL subquery still gives `null`:
+
+```
+values {s:(unnest [1] | where this > 1)}
+-- => {}
+values {s:[unnest [1] | where this > 1]}
+-- => {s:[]}
+```
+
+Put `materialized` before a subquery or named query to run it once and reuse
+its output (v0.5.0+). Also `with t as materialized (...)` in SQL:
+
+```
+let q = materialized (values now())
+values q,q,q | count(distinct this)
+-- => 1   (3 without materialized)
+```
+
+An `output` operator can end a subquery, including an `unnest ... into` body
+(v0.5.0+). Its values go to the query's output instead of the subquery's
+result:
+
+```
+values [1,2],[3,4] | unnest this into (sum(this) | output main)
+-- => 3
+-- => 7
+```
+
 ### String Slicing
 
 SuperDB uses exclusive end index (like Python):
@@ -616,6 +718,11 @@ SuperDB uses exclusive end index (like Python):
 
 - `search 'pattern'` — search all fields
 - `where grep('pattern', this)` — filter with regex in where clause
+- As of v0.5.0, `grep()` always treats its pattern as a regular expression
+  and is **case-sensitive**: `grep("BAR", "foobar")` is `false` (it was a
+  case-insensitive substring match). Use `grep("(?i)bar", this)` to ignore
+  case. Search expressions (`search BAR`, `? "bar"`) are unchanged and still
+  case-insensitive
 - As of v0.4.0, `grep()` and search expressions match values only, not field
   names
 - No `=~` operator exists in SuperDB
@@ -679,6 +786,55 @@ values 80::port
   `<string>`
 - `sum_type(map{"Cat":<{meow:bool}>,"Dog":<{woof:int64}>})` builds a union of
   named types
+- Type-constructing functions (v0.5.0+): `array_type(<int64>)` is `<[int64]>`;
+  also `map_type({key:<string>,value:<int64>})`,
+  `union_type([<int64>,<string>])`, `option_type(<int64>)`,
+  `record_type({a:<int64>})`, `set_type()`, `enum_type()`, `error_type()`,
+  `fusion_type()`, and `named_type()`
+- `supertypeof(x)` (v0.5.0+) is like `typeof(x)` but keeps fusion types
+  (`<{a:int64,b:fusion(string|missing)}>` after `superfuse`, where `typeof`
+  gives each value's own type)
+- Every type has an order (v0.5.0+): `<`, `>`, `sort`, and `compare()` order
+  bools (`false < true`), arrays, records, maps, and so on. NaN sorts after all
+  other numbers
+- `under()` of a named union removes only the name: `under(1::U)` with
+  `type U=int64|string` is `1::(int64|string)` (v0.5.0+; it was `1`)
+- Accessing a field of a `null` record gives `null` (v0.5.0+; it was an
+  error): `null::{a:int64}` then `.a` is `null`
+
+#### Type assertions, `match`, and narrowing (v0.5.0+)
+
+Values of a union type (mixed JSON fields, `fuse` output, sum types) must be
+narrowed before arithmetic. `x+1` where `x` is `int64|string` is now a compile
+error (`type mismatch: int64|string + int64`), and at run time on dynamic
+input it's an error value. Three ways to narrow:
+
+- **Type assertion** `e.(T)`: `e` if it has type `T`, otherwise `none`. It
+  never converts (`"1".(int64)` is `none`; `"1"::int64` is `1`). Wrap a
+  number literal in parentheses: `(1).(int64)`
+- **`match`** picks a result by type. Inside a case, `this` is the asserted
+  value. No match and no `else` gives `none`
+- **Filter**: after `where is(x, <int64>)`, the type checker treats `x` as
+  `int64`
+
+```
+values 1, "a", true | values this.(int64) ?? 0
+-- => 1
+-- => 0
+-- => 0
+
+values 1, "a", true
+| values match this when int64 this+1 when string upper(this) else "other"
+-- => 2
+-- => "A"
+-- => "other"
+
+values [1,"a"] | unnest this | where is(this, <int64>) | values this+1
+-- => 2
+```
+
+Pick a variant of a sum type with an assertion and `?.`:
+`this.(Push)?.ref ?? "not a push"`.
 
 #### Option types and `none`
 
@@ -691,8 +847,8 @@ optional field holds a *typed* `none`:
 {x:1, y?:none::int64}     # y is optional and absent
 ```
 
-A bare `y?:none` in a record literal crashes v0.4.0 (`panic: (*super.TypeOfNone)`),
-so always give `none` a type.
+A bare `y?:none` in a record literal still crashes v0.5.0
+(`panic: (*super.TypeOfNone)`), so always give `none` a type.
 
 An option value must be unwrapped before you use it. Arithmetic on it fails
 with `none not handled (consider ?? or ?.)`. Use `??` (none coalescing) and
@@ -711,26 +867,69 @@ values {x:1, y?:{z:1}}, {x:2, y?:none::{z:int64}} | values y?.z ?? -1
 `??` also replaces `null`: `null ?? 5` is `5`. JSON output omits fields whose
 value is `none`.
 
+As of v0.5.0 a plain `none` (from `ok()`, `?.`, a failed type assertion, or
+an empty pipe subquery) is dropped from query output and disappears from a
+record, array, or map. A typed `none::int64` in an optional field is kept.
+
 #### Missing Fields, `ok()`, and None
 
 Referencing a field that doesn't exist is now a `no such field` error, not
 `error("missing")`. On statically typed input it's a compile-time error. The
-`has()`, `missing()`, and `quiet()` functions are gone. Use:
+old `has(x)`, `missing()`, and `quiet()` functions are gone. Use:
 
 - `ok(x)`: returns `none` if `x` is an error or `none`, otherwise `x`
-- `is_ok(x)`: `true` if `x` exists and isn't an error or `none` (replaces `has()`)
+- `is_ok(x)`: `true` if `x` exists and isn't an error or `none` (replaces the
+  old one-argument `has()`)
 - `not is_ok(x)` replaces `missing(x)`
+- `has(r, "field")` (v0.5.0+, a new two-argument function): `true` if record
+  `r` has the field (or map `r` has the key)
 
 ```
 echo '{"a":1}' | super -s -c 'values {has_a:is_ok(a), has_b:is_ok(b)}' -
+-- => {has_a:true,has_b:false}
+
+echo '{"a":1}' | super -s -c 'values {has_a:has(this,"a"), has_b:has(this,"b")}' -
 -- => {has_a:true,has_b:false}
 
 echo '{"user":{}}' | super -s -c 'values ok(user.profile.name) ?? "anon"' -
 -- => "anon"
 ```
 
-`?.` doesn't save you from a missing field: `user?.profile` still errors when
-`profile` doesn't exist. Wrap the whole path in `ok()` instead.
+As of v0.5.0, `?.` turns an absent field into `none`, so it works when you
+apply it at every step: `user?.profile?.name ?? "anon"` (it was an error
+before). `user?.profile.name` still errors where `profile` is absent
+(`cannot access field 'name' of none`). On statically typed input, a field
+that **no** input can have is still a compile error, even inside `?.` or
+`ok()`:
+
+```
+values {a:1},{b:2} | values this?.a ?? 0
+-- => 1
+-- => 0
+values {a:1} | values ok(c)
+-- => no such field "c" (compile error)
+```
+
+So the v0.4.0 idiom `ok(threat) ?? ""` (or `this?.threat ?? ""`, or
+`is_ok(threat)`) breaks on a static input (SUP, BSUP, Parquet) where no
+record has `threat`. Guard with `has()`, which works whether the field is
+absent everywhere, present in some records, or the input is dynamic JSON:
+
+```
+-- tor.sup: {id:1,event:"tor"}   (no record has threat)
+values {id, threat:has(this, "threat") ? ok(threat) ?? "" : ""}
+-- => {id:1,threat:""}
+
+-- as a reusable function
+fn get(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
+values {id, threat:get(this, "threat", "")}
+
+-- keep records that have a field (replaces where is_ok(x))
+where has(this, "threat")
+```
+
+`-dynamic` turns off static checking and restores the lenient behavior;
+JSON and stdin inputs are dynamic by default.
 
 In SQL, a reference to a missing field evaluates to `null`.
 
@@ -767,6 +966,10 @@ one with optional fields:
 values optionize(<{a:int64,b:string|missing}>)
 -- => <{a:int64,b?:string}>
 ```
+
+As of v0.5.0, `optionize()` treats a `null` in a field's type like a missing
+field: `optionize(<{a:int64,b:string|null}>)` is also `<{a:int64,b?:string}>`
+(v0.4.0 left it as `b:string|null`).
 
 Fusion values are auto-defused in every output format except BSUP, so
 `superfuse` output looks like its input unless you pass `-fusion`:
@@ -811,13 +1014,17 @@ put formatted:=strftime("%Y-%m-%d", ts)
 # Parse a string into a timestamp
 put ts:=ts_str::timestamp
 
-# Difference between two timestamps: cast to duration
-put elapsed:=(end - start)::duration
+# Difference between two timestamps is a duration
+put elapsed:=end - start
 ```
 
-In v0.4.0, subtracting two timestamps returns a `timestamp` (e.g.
-`1970-01-01T00:00:04Z`) instead of a `duration` (`4s`). Cast the result with
-`::duration` to get a duration.
+Subtracting two timestamps gives a `duration` (`4s`) as of v0.5.0. In v0.4.0
+it wrongly gave a `timestamp` (`1970-01-01T00:00:04Z`), which is why older
+queries cast the result with `::duration`; that cast is harmless.
+
+`bucket()` also got fixes in v0.5.0: it no longer returns constant inputs
+unchanged, and it rounds down (not up) before 1970 and for negative durations
+(`bucket(-90s, 1m)` is `-2m`).
 
 ### Grok Pattern Parsing
 
@@ -851,7 +1058,7 @@ super -i line -j -c 'grok("%{IP:ip} %{NUMBER:status:int} %{NUMBER:bytes:int}", t
 
 ```bash
 # Parse string field from JSON records (no -i line needed)
-echo '{"raw_log":"2024-01-15 ERROR Database connection failed"}' |
+echo '{"raw_log":"2024-01-15T10:00:00Z ERROR Database connection failed"}' |
   super -j -c 'put parsed:=grok("%{TIMESTAMP_ISO8601:ts} %{LOGLEVEL:level} %{GREEDYDATA:msg}", raw_log)' -
 ```
 
@@ -861,14 +1068,19 @@ Use the spread operator.
 
 ```bash
 super -s -c "{a:[], b:[]} | [...a, ...b]" # => []
-super -s -c "{a:[1], b:[]} | [...a, ...b]" # => [1]
+super -s -c "{a:[1], b:[]} | [...a, ...b]" # => [1]::[int64|none]
 super -s -c "{a:[1], b:[2,3]} | [...a, ...b]" # => [1,2,3]
 ```
 
+Spreading an empty array mixes its `none` element type into the result's
+type, as the second example shows.
+
+Records spread with `{...}`, not `[...]`:
+
 ```bash
-super -s -c "{a:{}, b:{}} | [...a, ...b]" # => {}
-super -s -c "{a:{c:1}, b:{}} | [...a, ...b]" # => {c:1}
-super -s -c "{a:{c:1}, b:{d:'foo'}} | {...a, ...b}" # => {c:1, d:'foo'}
+super -s -c "{a:{}, b:{}} | {...a, ...b}" # => {}
+super -s -c "{a:{c:1}, b:{}} | {...a, ...b}" # => {c:1}
+super -s -c "{a:{c:1}, b:{d:'foo'}} | {...a, ...b}" # => {c:1,d:"foo"}
 ```
 
 ### Method-Style Calls
@@ -894,10 +1106,18 @@ super -s -c 'values args, args[0]::int64 + 1' -- 41 "hello world"
 # => 42
 ```
 
+As of v0.5.0, `--` followed by `-` reads the lines of stdin into `args`:
+
+```bash
+printf 'x\ny\n' | super -s -c 'values args' -- -
+# => ["x","y"]
+```
+
 ## Persistent Database (Tables)
 
 v0.4.0 renamed database _pools_ to _tables_ and added SQL DDL. Databases from
-earlier releases can't be opened.
+earlier releases can't be opened, and v0.5.0 can't open v0.4.0 databases
+either (`version mismatch: expected 2.0, found 1.0`). Re-create and reload them.
 
 ```bash
 super db init ./mydb          # create a database
@@ -941,6 +1161,14 @@ super db -s -c "
   supported yet, so use `super db delete -where` (see the
   [Updating Data tutorial](tutorials/super_db_update))
 - `super db vector` commands were removed
+- MCP for AI agents (v0.5.0+): `super db mcp ./mydb` serves a database over
+  the Model Context Protocol on stdin/stdout (e.g.
+  `claude mcp add superdb -- super db mcp /path/to/db`), and
+  `super db serve -mcp` adds an `/mcp` endpoint to a running service.
+  `-readonly` (`-mcp.readonly`) blocks writes, and `-include` (`-mcp.include`)
+  names a directory of `.spq` files that queries may include. Tools: `query`,
+  `list_tables`, `describe_table`, `health`, `load` (with a CSV `delim`
+  argument), `create_table`, and `drop_table`
 
 ## Debugging Tips
 
@@ -954,7 +1182,10 @@ super db -s -c "
   stdin, so a `super -c "..." -` inside the loop will consume it instead of the
   pipe. Drop the `-` if the command doesn't need stdin input.
 - Verify field names match exactly (case-sensitive)
-- Check type mismatches in comparisons
+- Check type mismatches in comparisons. As of v0.5.0 these are compile errors
+  or error values (`type mismatch: int64 == string`), so look for error values
+  in the output rather than silently missing rows
+- `grep()` is case-sensitive as of v0.5.0; add `(?i)` to the pattern
 - `collect()` on an empty stream returns `[]` as of v0.4.0 (it returned `null`
   before)
 
@@ -1039,12 +1270,18 @@ super -f arrows -c "fuse" file1.json file2.parquet file3.csv >combined.arrows
 
 # SUP format (self-describing)
 super -s mixed-data.json >structured.sup
+
+# Semicolon-delimited CSV, per source (v0.5.0+) or for all inputs
+super -s -c "from data.csv (delim ';')"
+super -s -csv.delim ';' data.csv
 ```
 
 ## Key Differences from SQL
 
 1. **Pipe syntax** instead of nested queries
-2. **Polymorphic operators** work across types
+2. **Sum types**: values of many types flow through one query; narrow them
+   with type assertions, `match`, or `where is(...)` (comparisons across
+   unrelated types are errors as of v0.5.0)
 3. **First-class arrays** and nested data
 4. **`none` alongside `NULL`** - missing values are `none` (option types), not
    errors
@@ -1146,8 +1383,8 @@ super -s -c "values round(-1.5)" # outputs: -2.
 super -s -c "values round(1234.567)" # outputs: 1235.
 
 # For rounding to specific decimal places, use the multiply-cast-divide pattern
-super -s -c "values ((1234.567 * 100)::int64 / 100.0)" # outputs: 1234.56 (2 decimals)
-super -s -c "values ((1234.567 * 10)::int64 / 10.0)" # outputs: 1234.5 (1 decimal)
+super -s -c "values (1234.567 * 100)::int64 / 100.0" # outputs: 1234.56 (2 decimals)
+super -s -c "values (1234.567 * 10)::int64 / 10.0" # outputs: 1234.5 (1 decimal)
 ```
 
 **Key points:**
@@ -1155,6 +1392,8 @@ super -s -c "values ((1234.567 * 10)::int64 / 10.0)" # outputs: 1234.5 (1 decima
 - `round(value)` only rounds to nearest integer, no decimal places parameter
 - For rounding to N decimals: multiply by 10^N, cast to int64, divide by 10^N
 - Cast to `::int64` truncates decimals (doesn't round)
+- Don't wrap the whole expression in parentheses: `values ((...))` is a SQL
+  tuple and outputs `{column1:1234.56}`
 
 ### String Interpolation and F-strings
 

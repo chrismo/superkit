@@ -4,13 +4,13 @@ name: zq-to-super-upgrades
 description: "Migration guide from zq to SuperDB. Covers all breaking changes and syntax updates."
 layout: default
 nav_order: 3
-superdb_version: "0.4.0"
-last_updated: "2026-11-01"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Upgrading zq to super
 
-SuperDB Version 0.4.0
+SuperDB Version 0.5.0
 
 This guide covers all breaking changes between zq and the current SuperDB
 release.
@@ -36,7 +36,7 @@ This table covers ALL breaking changes. Complex items reference detailed section
 | Agg filter       | `count() where x`           | `count() filter (x)`                     |
 | Indexing         | 0-based                     | 0-based & 1-based (see Indexing section) |
 | Scoped unnest    | `over x => (...)`           | `unnest x into (...)`                    |
-| Unnest with      | `over a with b`             | `unnest {b,a}` (see section)             |
+| Unnest with      | `over a with b`             | `unnest a with b` (see section)          |
 | grep             | `grep(/pat/)`               | `grep('pat', this)`                      |
 | is()             | `is(<type>)`                | `is(this, <type>)`                       |
 | nest_dotted      | `nest_dotted()`             | `nest_dotted(this)`                      |
@@ -52,6 +52,9 @@ This table covers ALL breaking changes. Complex items reference detailed section
 | collect (empty)  | no output on empty stream   | returns `[]` (was `null` in 0.1–0.3)     |
 | concat/f-strings | errors propagate            | `null` values ignored                    |
 | Binary formats   | BSUP v2 / CSUP              | unified BSUP (0.4.0 can't read old files)|
+| Binary formats   | BSUP (v0.4.0)               | BSUP (0.5.0 can't read 0.4.0 files)      |
+| grep() case      | `grep('foo', this)` matched `FOO` | `grep('(?i)foo', this)` (v0.5.0+)  |
+| SQL VALUES cols  | `c0`, `c1`                  | `column1`, `column2` (v0.5.0+)           |
 | Database         | pools                       | tables (old databases can't be opened)   |
 | Database         | `db auth`/`login`, `SUPER_DB` | `db attach`/`detach`                   |
 | Input format     | auto-detected               | from file extension, or `-i` (see section)|
@@ -221,10 +224,17 @@ super -c 'unnest arr into ( values this * 2 )'
 
 ### unnest with multiple values (formerly `with`)
 
-`over a with b => (...)` becomes `unnest {b,a} into (...)`.
+`over a with b => (...)` becomes `unnest a with b into (...)` (v0.5.0+).
 
 **Warning:** This has behavioral changes. Inside the parentheses, `this` used to
-be just `a` in zq, but now `this` is the record `{b,a}` in super.
+be just the element of `a` in zq, and `b` was a separate variable. In super,
+`this` is the record `{a:<elem>,b:<b>}`, so refer to `a` and `b` as fields.
+Name the element with `:=` to pick its field name, e.g.
+`unnest item:=a with b into (...)` gives `{item:<elem>,b:<b>}`.
+
+Before v0.5.0 this was written `unnest {b,a} into (...)` (a two-field record
+whose second field is the array), giving `{b:<b>,a:<elem>}`. v0.5.0 removed that
+form; it's now an error, `unnest value must be an array or set`.
 
 ### grep requires explicit `this` argument
 
@@ -462,6 +472,244 @@ super -s -c "values 1,2,3 | aggregate cnt:=count() | typeof(cnt)"
 <int64>
 ```
 
+## Changes in v0.5.0
+
+v0.5.0 (2026-11-25) makes the type checker stricter and comparisons
+consistent, and adds tools for working with union (sum) types: type
+assertions, `match`, and type narrowing. Expect to regenerate saved binary
+files and databases again, and to fix queries that compare or add values of
+mixed types. The full list is in the
+[upstream CHANGELOG](https://github.com/superdb/super/blob/main/CHANGELOG.md#050---2026-11-25).
+
+```bash
+go install github.com/superdb/super/cmd/super@v0.5.0
+```
+
+### Binary files and databases must be regenerated (breaking)
+
+The BSUP format and the database version changed again. v0.5.0 can't read BSUP
+files or open databases written by v0.4.0:
+
+```
+$ super -s old.bsup
+old.bsup: version mismatch: expected 2.0, found 1.0
+```
+
+Convert with the v0.4.0 binary first. SUP is a safe interchange format between
+v0.4.0 and v0.5.0 (the SUP syntax didn't change):
+
+```bash
+super-0.4.0 -s data.bsup > data.sup
+super -o data.bsup data.sup
+
+# a database table
+super-0.4.0 db -s -c "from mytable" > mytable.sup
+```
+
+Then `super db init` a new database, recreate the tables, and load the SUP.
+
+### Comparisons are no longer polymorphic (breaking)
+
+Comparing values of different types used to be quietly `false`. Now the
+operands are converted when possible, and otherwise it's an error: a compile
+error when the types are known, an error value at run time when they aren't
+(e.g. JSON input). `in` follows the same rules. `compare()` still compares
+values of any type.
+
+```
+values 1 == "a"
+-- v0.4.0: false
+-- v0.5.0: type mismatch: int64 == string   (compile error, exit 1)
+```
+
+On dynamic input the error is a value, and `super` exits 0. A `where` on it
+drops the row with no message, so a filter over a mixed-type field still
+"works", but a `values`/`put` writes the error into the output:
+
+```bash
+printf '{"x":1}\n{"x":"a"}\n' > mixed.json
+super -s -c 'values x == 1' mixed.json
+# v0.4.0: true, false
+# v0.5.0: true, error("type mismatch: string == int64")
+```
+
+Every type now has an order, so `<`, `<=`, `>`, and `>=` work on `bool`
+(`false < true`), arrays, records, and more, where v0.4.0 gave `false`. NaN now
+sorts after all other numbers (v0.4.0 sorted it first).
+
+### Stricter static type checking (breaking)
+
+These are now compile errors:
+
+- **Arithmetic on a union with a non-numeric member**, e.g. `x+1` where `x` is
+  `int64|string` (`type mismatch: int64|string + int64`). v0.4.0 gave
+  `error("incompatible types")` for the string rows. Narrow first with a type
+  assertion or a filter:
+
+  ```
+  values {x:1},{x:"a"} | values x.(int64) ?? 0              -- 1, 0
+  values {x:1},{x:"a"} | where is(x, <int64>) | values x + 1 -- 2
+  ```
+
+- **`LIKE` on a non-string** (`expected type string`); v0.4.0 gave `false`
+- **`ok()` or `?.` around a field no input can have**, e.g. `ok({a:1}.b)`
+  (`no such field "b"`); v0.4.0 gave `none`
+
+The last one breaks the v0.4.0 idiom for tolerating a missing field. Over a
+statically typed file (SUP, BSUP, Parquet, Arrow) where **no** record has
+`threat`, `ok(threat) ?? ""` used to give `""` and now fails to compile. It
+still works when at least one record has the field. To handle both cases, test
+for the field with the new `has()` first:
+
+```
+-- tor.sup: {id:1,event:"tor"}   (no record has threat)
+values {id, threat: ok(threat) ?? ""}
+-- v0.4.0: {id:1,threat:""}
+-- v0.5.0: no such field "threat"
+
+values {id, threat: has(this, "threat") ? ok(threat) ?? "" : ""}
+-- v0.5.0: {id:1,threat:""}, and the real value where a record has it
+
+-- as a reusable function
+fn get(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
+values {id, threat: get(this, "threat", "")}
+```
+
+`where has(this, "threat")` keeps only records with the field; `is_ok(threat)`
+can't be used for that when no input has it. JSON and stdin input are
+dynamically typed, so none of this bites there, and `-dynamic` turns off static
+checking for any input, bringing back the lenient behavior.
+
+### Outer joins: the unmatched side may be missing (breaking)
+
+After an outer join, the side that may be unmatched is typed as possibly
+missing, so a bare `right.color` is a compile error (`field may be missing
+(consider ok() or ?.)`) on statically typed input. v0.4.0 produced
+`error("no such field right")` for unmatched rows. Use `?.`, which turns the
+missing field into `none`:
+
+```
+-- OLD
+left join (from r.sup) on left.id=right.id | values {id:left.id, color:right.color}
+-- NEW
+left join (from r.sup) on left.id=right.id
+| values {id:left.id, color:this?.right?.color ?? "unpainted"}
+```
+
+A filter after an outer join that can't be true for unmatched rows (SQL
+`LEFT JOIN ... WHERE r.color='red'`) used to return every left row; it now
+returns only the matches.
+
+### `unnest` with a two-field record is gone (breaking)
+
+`unnest {id,a}` (carry `id` along with each element of `a`) is now an error,
+`unnest value must be an array or set`. Use `with`, which puts the element
+first, or name the element with `:=`:
+
+```
+-- OLD: {id:7,a:1}, {id:7,a:2}
+values {a:[1,2],id:7} | unnest {id,a}
+-- NEW: {a:1,id:7}, {a:2,id:7}
+values {a:[1,2],id:7} | unnest a with id
+values {a:[1,2],id:7} | unnest item:=a with id   -- {item:1,id:7}, ...
+```
+
+The same applies to `unnest {x, arr} into (...)`; write
+`unnest arr with x into (...)`. Inside the subquery, refer to `arr` and `x` as
+fields of `this`, as before.
+
+### `grep()` is always a regular expression (breaking)
+
+A `grep()` pattern without regex metacharacters used to be a case-insensitive
+substring search. Now it's always a regex, so it's case-sensitive. Start the
+pattern with `(?i)` to ignore case. Search expressions (`search BAR`, bare
+search terms) are unchanged.
+
+```
+values grep("BAR", "foobar")      -- v0.4.0: true   v0.5.0: false
+values grep("(?i)BAR", "foobar")  -- true
+```
+
+### SQL `VALUES` columns are `column1`, `column2`, ... (breaking)
+
+Unnamed columns of SQL `VALUES` rows and tuples follow PostgreSQL:
+
+```
+values (1,2)
+-- v0.4.0: {c0:1,c1:2}
+-- v0.5.0: {column1:1,column2:2}
+```
+
+### `none` and `null` changes
+
+- A `none` value is dropped from output. `values ok(b)` over input without
+  `b` printed `none` in v0.4.0 and prints nothing now
+- A pipe subquery that produces nothing is `none` rather than `null`, so its
+  field disappears: `{s:(unnest a | where this > 5)}` is `{}` (was `{s:null}`).
+  An array subquery still gives `[]`, and SQL subqueries still give `null`
+- Field access on a `null` record gives `null` instead of an error:
+  `values null::{a:int64} | values a` is `null`
+- `optionize()` treats a field whose type includes `null` like a missing
+  field: `optionize(<{a:int64,b:string|null}>)` is `<{a:int64,b?:string}>`
+- Casting `null` to an option type that doesn't admit `null` gives `none`
+
+### Other behavior changes
+
+- `under()` of a named union value removes only the name, keeping the union
+  type (`under(1::U)` is `1::(int64|string)`, not `1`)
+- `position()` counts characters, not bytes (`position("héllo", "l")` is 3,
+  was 4)
+- JSON output writes infinite and NaN floats as the strings `"+Inf"`, `"-Inf"`,
+  and `"NaN"` (v0.4.0 panicked)
+- JSON input is batched by size as well as count, 16 MB per batch by default
+  (`-json.inputcapbytes`), so inputs with large values use much less memory
+- A leading UTF-8 byte order mark is skipped in CSV, TSV, JSON, SUP, and Zeek
+  input (it used to end up in the first CSV column name or break detection)
+
+### New features in v0.5.0
+
+- **Type assertions:** `e.(T)` is `e` if it has type `T`, otherwise `none`:
+  `x.(int64) ?? 0`
+- **`match` expressions** pick a result by type:
+  `match this when int64 "int" when string "str" else "other"`
+- **Type narrowing:** after `where is(x, <int64>)`, `x` is typed as `int64`
+- **`has(r, "field")`** tests whether a record (or record type) has a field, or
+  a map has a key. This is not the `has(x)` removed in v0.4.0; for "does this
+  expression have a value", keep using `is_ok(x)`
+- **Record/map casts:** `{a:1}::map{string:int64}` is `map{"a":1}`, and a map
+  casts back to a record (see Known issues for `map{string:any}`)
+- `supertypeof()` (the type including fusion types, which `typeof()` leaves
+  out) and type constructors: `array_type()`, `map_type()`, `record_type()`,
+  `union_type()`, `option_type()`, and more
+- **Materialized subqueries** run once and are reused:
+  `let q = materialized (...)`, `with t as materialized (...)`
+- `output` can end a subquery, including the body of `unnest ... into`
+- `from` takes a `delim` option for CSV: `from data.csv (delim ';')`
+- `super -c <query> -- -` reads the lines of stdin into the `args` constant
+- **MCP server:** `super db mcp` (stdio) and `super db serve -mcp` let AI agents
+  list, describe, query, and load tables
+
+### Known issues in v0.5.0
+
+Observed while updating this guide:
+
+- A record literal with an untyped optional `none` (`{x:1, y?:none}`) still
+  panics. Write `y?:none::int64`
+- A parenthesized SQL subquery with `GROUP BY` on the right of `in` fails to
+  compile: `where score in (select max(score) from "f.json" group by date)`
+  gives `none|{max:any}: none not handled`. Use an array subquery,
+  `in [select ...]`, or a piped subquery, `in (from "f.json" | ...)`
+- Casting a record whose fields have different types to `map{string:any}`
+  gives an empty map: `{a:1,b:"x"}::map{string:any}` is
+  `map{}::map{string:int64|string}`. Name the value type instead:
+  `::map{string:int64|string}` gives `map{"a":1,"b":"x"}`
+- `full outer join` still behaves like a left join
+  ([#6310](https://github.com/superdb/super/issues/6310))
+
+Fixed from the v0.4.0 list below: timestamp subtraction gives a `duration`,
+`bucket()` rounds constants, and the JSON reader no longer splits numbers at
+buffer boundaries.
+
 ## Changes in v0.4.0
 
 v0.4.0 (2026-10-31) is a large release: the vector runtime is now the only
@@ -626,11 +874,11 @@ filter with `where is_ok(x)`.
 
 | Removed         | Replacement                        |
 |-----------------|------------------------------------|
-| `has(x)`        | `is_ok(x)`                         |
+| `has(x)`        | `is_ok(x)` (v0.5.0's new `has(r, "f")` is a different function) |
 | `missing(x)`    | `not is_ok(x)`                     |
 | `quiet(x)`      | `ok(x)` (returns `none` on error)  |
 | `error("quiet")`| no special handling any more       |
-| `['x'] in fields(this)` | `is_ok(x)`                  |
+| `['x'] in fields(this)` | `is_ok(x)`; v0.5.0+: `has(this, "x")` (see [v0.5.0](#stricter-static-type-checking-breaking)) |
 | `grep('x', typeof(this)::string) ? x : d` | `coalesce(ok(x), d)` |
 
 `exists()` is not a replacement for `has()`: it returns `true` for a missing
@@ -746,7 +994,8 @@ unflatten([unnest flatten(r) | {path, value: f(value)}])
 
 ### Known issues in v0.4.0
 
-These were observed while updating this guide and may be upstream bugs:
+These were observed while updating this guide and may be upstream bugs. All
+but the `y?:none` panic and `full outer join` were fixed in v0.5.0:
 
 - Subtracting two timestamps returns a `timestamp` (`1970-01-01T00:00:04Z`)
   instead of a `duration` (`4s`), a regression of upstream #1792. Cast it:

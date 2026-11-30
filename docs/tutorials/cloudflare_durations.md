@@ -5,8 +5,8 @@ description: "Parsing Cloudflare edge timestamps, computing request durations, a
 layout: default
 nav_order: 12
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Cloudflare Log Durations
@@ -46,10 +46,10 @@ Key techniques:
 - `regexp_replace` strips everything except alphanumerics, hyphens, and colons
 - `::timestamp` casts the cleaned strings to timestamp values (this type was
   named `time` before v0.4.0)
-- Duration is `end - start`, cast to `duration`. In v0.4.0, subtracting two
-  timestamps returns a `timestamp` (e.g. `1970-01-01T00:00:04Z`) instead of a
-  `duration` (`4s`), so the explicit `::duration` cast is needed for `bucket()`
-  to produce duration buckets
+- Duration is `end - start`. As of v0.5.0, subtracting two timestamps gives a
+  `duration` (`4s`). In v0.4.0 it gave a `timestamp` (e.g.
+  `1970-01-01T00:00:04Z`), so the explicit `::duration` cast is kept here for
+  `bucket()` to produce duration buckets on either version
 
 ## Step 2: Bucket and Analyze
 

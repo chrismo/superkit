@@ -5,8 +5,8 @@ description: "Replacing sed, cut, awk, sort, uniq, and wc with a single super pi
 layout: default
 nav_order: 13
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-10-31"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # Plain Text Without the Bashisms
@@ -51,7 +51,7 @@ Use `-s` when you want to see the SUP representation, including types.
 
 ## The Translation Table
 
-Every one of these was run against SuperDB v0.4.0. The recipe functions
+Every one of these was run against SuperDB v0.5.0. The recipe functions
 (`sk_field`, `sk_cut`) come from
 [text.spq]({% link docs/recipes/text.md %}); load them with `-I text.spq`.
 
@@ -62,6 +62,7 @@ Every one of these was run against SuperDB v0.4.0. The recipe functions
 | `awk '{print NF}'` | `values sk_nf(this)` |
 | `grep foo` | `where grep("foo", this)` |
 | `grep -v foo` | `where !grep("foo", this)` |
+| `grep -i foo` | `where grep("(?i)foo", this)` |
 | `sed 's/world/there/'` | `values replace(this, "world", "there")` |
 | `sed -E 's/[0-9]+/#/g'` | `values regexp_replace(this, "[0-9]+", "#")` |
 | `tr a-z A-Z` | `values upper(this)` |
@@ -101,7 +102,7 @@ type says so. That is the whole thesis in one line.
 
 ## Gotchas
 
-These are the things that will bite you first. All confirmed against v0.4.0.
+These are the things that will bite you first. All confirmed against v0.5.0.
 
 ### Arrays index from 0, but awk and cut count from 1
 
@@ -165,7 +166,7 @@ an array whose element 0 is the whole match and whose later elements are the
 capture groups.
 
 Also note that a regex literal — `/[0-9]+/` — is not accepted as a function
-argument in 0.4.0; both of these take the pattern as a plain string.
+argument in 0.5.0; both of these take the pattern as a plain string.
 
 ### grep() is a regex match, not a substring match
 
@@ -176,6 +177,15 @@ super -s -c 'values grep("(?i)ABC", "abc")'  # => true
 ```
 
 So `where grep(...)` behaves like `grep -E`, and `(?i)` gives you `grep -i`.
+
+Before v0.5.0, a pattern with no regex metacharacters was a case-insensitive
+substring search, so `grep("FOO", "foo")` was `true`. As of v0.5.0 the pattern
+is always a regular expression, so it's case-sensitive unless you add `(?i)`:
+
+```bash
+super -s -c 'values grep("FOO", "foo")'      # => false
+super -s -c 'values grep("(?i)FOO", "foo")'  # => true
+```
 
 ### Literal brackets in a grok pattern need a doubled backslash
 
@@ -259,7 +269,7 @@ Two details worth calling out:
 - `grok` returns every captured field as a **string**, so `status` and `bytes`
   need an explicit `cast` before they can be summed or compared. Skipping the
   cast gives you lexical comparisons — `"99" > "400"` is true.
-- There is no `count(where ...)` in 0.4.0. A conditional count is
+- There is no `count(where ...)` in 0.5.0. A conditional count is
   `sum(cond ? 1 : 0)`, as in `errors` above, or the aggregate `filter`
   clause: `count() filter (status >= 400)`.
 

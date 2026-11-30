@@ -5,8 +5,8 @@ description: "Guide to the debug operator for tapping pipelines and inspecting i
 layout: default
 nav_order: 3
 parent: Tutorials
-superdb_version: "0.4.0"
-last_updated: "2026-11-01"
+superdb_version: "0.5.0"
+last_updated: "2026-11-26"
 ---
 
 # debug
@@ -333,8 +333,9 @@ Two flags matter for this demo. `-unbuffered` flushes each result as soon as
 it's ready; without it, `super` buffers stdout and the stderr `debug` line can
 appear first even though it was produced last. `-i sup` reads the bare
 numbers as SUP. Without it they're detected as JSON, and the v0.4.0 JSON reader
-splits a top-level number that straddles a 512 KiB buffer boundary into two
-values (the count comes out as 1000010).
+split a top-level number that straddled a 512 KiB buffer boundary into two
+values (the count came out as 1000010). v0.5.0 fixed that, but `-i sup` keeps
+the demo correct on v0.4.0 too.
 
 The `-f %.0f` on `seq` is for macOS: its default format writes 1000000 as
 `1e+06`, and prints it twice, so the count comes out as 1000001.
@@ -451,5 +452,5 @@ cat scores.sup
 super --version
 ```
 ```mdtest-output
-Version: v0.4.0
+Version: v0.5.0
 ```
