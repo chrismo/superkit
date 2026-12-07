@@ -143,7 +143,10 @@ Expect upstream internals to move between releases. Going from v0.2.0 to
 v0.5.0 needed all of these:
 
 - **Go version:** the `go` line in `lsp/go.mod` must be at least upstream's
-  (v0.5.0 needs 1.27). CI reads it via `go-version-file: lsp/go.mod`.
+  (v0.5.0 needs 1.27). CI reads it via `go-version-file: lsp/go.mod`. The
+  pinned golangci-lint in `.github/workflows/ci.yml` must be built with at
+  least that Go (`golangci-lint version` prints it), or lint fails with
+  "can't load config".
 - **API changes** in the packages the LSP imports (`sup`, `scode`, the
   parser). Fix whatever `go build` reports; the format golden tests catch
   output changes.
