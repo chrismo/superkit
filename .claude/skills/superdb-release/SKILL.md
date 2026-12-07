@@ -99,14 +99,24 @@ Release steps and versioning rules are in `~/modev/superdb-mcp/CLAUDE.md`
    changes, and **re-check existing hints against the new release.** A
    function removed in one release can come back in the next. For example,
    v0.5.0 re-added `has()`, which the v0.4.0 hint says was replaced by
-   `is_ok()`.
+   `is_ok()`. Match each hint to error text captured by running the new
+   binary, not to the docs' wording. Behavior changes that produce no error
+   (v0.5.0's case-sensitive `grep()`) can't be hinted. Gate the new hint
+   tests on the binary's version (`describe.skipIf`), the way the db tests
+   gate on v0.4.0+.
 3. Run the `super_db_*` tools against the new binary. Database format and
    flags have broken on every release so far (`-lake` → `-db` → `-attach`,
    pools → tables, BSUP version mismatches).
-4. After superkit is published: bump `@chrismo/superkit` in `package.json`.
-5. Update the version references in README, then add a `CHANGELOG.md` entry
+4. Before superkit is published, test against its PR branch without
+   touching `package.json`: in a worktree of that branch run `npm ci`,
+   `npm run build` (`npm pack` doesn't run `prepublishOnly`, so it ships no
+   `dist/` without this), and `npm pack`. Then in superdb-mcp run
+   `npm install --no-save <tarball>`. Open the PR as a draft.
+5. After superkit is published: bump `@chrismo/superkit` in `package.json`
+   and mark the PR ready.
+6. Update the version references in README, then add a `CHANGELOG.md` entry
    headed `## [X.Y.Z] - DATE (targets SuperDB vNEW)`.
-6. Bump the version in `package.json` **and** `src/index.ts`, then
+7. Bump the version in `package.json` **and** `src/index.ts`, then
    `npm run build && npm test`, PR, merge, tag, and `npm publish` (needs
    chrismo).
 
@@ -129,6 +139,22 @@ that line:
   directive. Update Go imports to the new module path too.
 - comments in `lsp/version.go`
 
+Expect upstream internals to move between releases. Going from v0.2.0 to
+v0.5.0 needed all of these:
+
+- **Go version:** the `go` line in `lsp/go.mod` must be at least upstream's
+  (v0.5.0 needs 1.27). CI reads it via `go-version-file: lsp/go.mod`.
+- **API changes** in the packages the LSP imports (`sup`, `scode`, the
+  parser). Fix whatever `go build` reports; the format golden tests catch
+  output changes.
+- **Moved source files:** `scripts/gen-builtins/main.go` names the upstream
+  files it parses. If `go generate` fails with "func New not found", find the
+  new location (`grep -rn 'argmin' --include='*.go' _deps/super/runtime`).
+  v0.5.0 moved `runtime/sam/expr/` to `runtime/expr/`.
+- **Functions outside the runtime table:** the type constructors
+  (`typecons.go`) and compiler-resolved functions like `is_ok` don't show up
+  in the generator's report unless it is taught about them.
+
 Steps:
 
 1. `rm -rf _deps/super && make deps` to clone the new tag into `_deps/super`.
@@ -136,16 +162,27 @@ Steps:
 3. Run `cd lsp && go generate ./...`. This regenerates `grammar_generated.go`
    from the PEG grammar and prints NEW/REMOVED functions and aggregates.
 4. `lsp/builtins.go`: add an entry (Brief, Doc, Signature, Parameters) for
-   each new function, remove deleted ones, and fix changed signatures. Also
-   check `lsp/migration.go` against the superkit upgrade guide's breaking
-   changes.
+   each new function, remove deleted ones, and fix changed signatures. Take
+   the text from upstream's docs at the tag
+   (`_deps/super/book/src/super-sql/functions/`, `aggregates/`), and check
+   anything undocumented, or any ARITY line, against the binary. The report
+   has turned up long-standing mistakes as well as upstream changes. Hover
+   looks names up without context, so a function that shares a name with an
+   operator or keyword (`values`, `map`) would replace that operator's hover
+   text; leave such functions out. Also check `lsp/migration.go` against the
+   superkit upgrade guide's breaking changes, including whether existing
+   auto-fixes still produce valid syntax.
 5. Update `supersql/spq.tmbundle/Syntaxes/spq.tmLanguage.json` for new
-   keywords and operators.
+   keywords, operators, aggregates and types, with matching cases in
+   `test/syntax.test.spq` (`npm test`). Earlier patterns win, so a name that
+   another pattern already matches (e.g. `timestamp` as a SQL temporal
+   keyword) can't also be highlighted as a type.
 6. In `lsp/version.go`, set `Version = "NEW"` and `LSPPatch = 0`, and set
    `SuperCommit` to the release tag's short SHA. Set the version string in
    `supersql/spq.tmbundle/info.plist` to `NEW.0`.
 7. Run `cd lsp && go build -v && go test -v`, then `./smoke-test.sh` and
-   `go build -o superdb-lsp . && ./superdb-lsp --version`.
+   `go build -o superdb-lsp . && ./superdb-lsp --version`. The smoke test
+   pipes through the `super` on PATH, so put the new release first on PATH.
 8. Set the "Last synchronized" date in `lsp/README.md`. Add a `CHANGELOG.md`
    entry using the Added / Changed / Breaking / Fixed headings.
 9. PR. Merging releases it.
