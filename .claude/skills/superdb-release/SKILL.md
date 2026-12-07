@@ -27,6 +27,23 @@ asdf-superdb can run in parallel with superkit.
 `npm publish`, and merging to the LSP's `main` (which cuts a release). Local
 branches, edits and test runs don't.
 
+Mechanics that apply in every repo:
+
+- **Merges are rebase-only.** `gh pr merge N --merge` fails with "Merge
+  commits are not allowed"; use `gh pr merge N --rebase --delete-branch`.
+- **`npm publish` needs a 2FA code.** chrismo runs it in the session as
+  `! npm publish --otp=<code>`, after everything else is pushed, since the
+  code expires in about 30 seconds.
+- **Check merges and publishes yourself** before building on them. A
+  "merged and published" can turn out to be neither (the merge failed, or the
+  publish stopped at the OTP prompt). `gh pr view N --json state,mergedAt`
+  and the registry (below) are the evidence.
+- **The registry lags a publish by a minute or two** ("Your package is being
+  processed"), and `npm view` can serve a cached answer. Poll the registry
+  directly in a background shell until it shows the new version:
+  `curl -s https://registry.npmjs.org/<pkg> | jq -r '."dist-tags".latest'`
+  (`@chrismo%2fsuperkit` for the scoped package).
+
 ## Phase 0: Find out where things stand
 
 Release work often starts in a cloud session, so check for work already in
@@ -45,7 +62,11 @@ grep '^const Version' ~/modev/superdb-lsp/lsp/version.go
 
 A `ccr-*` branch is a cloud session's push. Read it with
 `git log main..origin/<branch>` and `git diff --stat main...origin/<branch>`
-without checking it out, and build on it rather than redoing it.
+without checking it out, and build on it rather than redoing it. Cloud
+sessions don't appear in `ListAgents` unless Remote Control is on, so the
+branch is usually the only record. A cloud session tends to stop before
+opening a PR, and its "every example re-run" claims are unverified until CI
+runs on a PR from its branch.
 
 Report one line per repo: done, in flight (branch/PR), or not started.
 
@@ -64,6 +85,13 @@ gh api repos/superdb/super/compare/vOLD...vNEW --jq '.commits[].commit.message' 
 commits, code and docs at a ref (`--help`). Every claim about a behavior change
 must be confirmed by running the new `super` binary, not inferred from a
 commit message.
+
+Also look for new upstream features that overlap the tooling, not just
+breakage. v0.5.0 shipped an official MCP server (`super db mcp`, with
+`query`, `load`, `create_table` and friends) that duplicates most of
+superdb-mcp's `super_db_*` tools, and the official client libraries
+(super-ts, super-rs) pin a BSUP version that a format change would break.
+Raise these with chrismo as decisions; don't fold them into the upgrade.
 
 ## Phase 2: superkit (this repo)
 
@@ -85,9 +113,10 @@ the asdf plugin) or `scripts/install-super.sh NEW`.
    `{date, version: "NEW", super_version: "vNEW", items: [...]}`.
 6. PR → CI green → merge. CI installs the pinned release and runs typecheck,
    `npm test` and `npm run test:docs`.
-7. Release: `npm version minor` (it creates the commit and the `vX.Y.Z` tag),
-   `git push && git push --tags`, then `npm publish`. Publishing needs
-   chrismo's npm auth, so hand off or confirm first.
+7. Release, from an up-to-date `main`: `npm version minor` (it creates the
+   commit and the `vX.Y.Z` tag), `git push && git push --tags`, then
+   `npm publish --otp=<code>`. Publishing needs chrismo's npm auth and 2FA
+   code, so hand off these commands.
 
 ## Phase 3: superdb-mcp
 
@@ -112,18 +141,24 @@ Release steps and versioning rules are in `~/modev/superdb-mcp/CLAUDE.md`
    `npm run build` (`npm pack` doesn't run `prepublishOnly`, so it ships no
    `dist/` without this), and `npm pack`. Then in superdb-mcp run
    `npm install --no-save <tarball>`. Open the PR as a draft.
-5. After superkit is published: bump `@chrismo/superkit` in `package.json`
-   and mark the PR ready.
-6. Update the version references in README, then add a `CHANGELOG.md` entry
-   headed `## [X.Y.Z] - DATE (targets SuperDB vNEW)`.
-7. Bump the version in `package.json` **and** `src/index.ts`, then
-   `npm run build && npm test`, PR, merge, tag, and `npm publish` (needs
-   chrismo).
+5. Update the version references in README, then add a `CHANGELOG.md` entry
+   headed `## [X.Y.Z] - DATE (targets SuperDB vNEW)`. It names the superkit
+   version the content comes from; write the version `npm version minor`
+   will produce and correct it if the publish differs.
+6. Bump the version in `package.json` **and** `src/index.ts` in the same PR.
+7. After superkit is published: `npm install @chrismo/superkit@^X.Y.Z`, set
+   the CHANGELOG date to the release date, run `npm run build && npm test`
+   with the new `super` first on PATH (the version-gated tests skip
+   otherwise), push, wait for CI, and mark the PR ready.
+8. Release: merge, then on `main` tag the merge
+   (`git tag vX.Y.Z && git push --tags`) and `npm publish --otp=<code>`
+   (needs chrismo). The version bump is already in the merged PR, so the
+   "Bump version" commit in the CLAUDE.md release steps isn't needed.
 
 ## Phase 4: superdb-lsp
 
 The LSP version is `<super-version>.<lsp-patch>+<super-commit>`, defined in
-`lsp/version.go`. Pushing a changed `version.go` to `main` makes
+`lsp/version.go`. Pushing a new version to `main` makes
 `.github/workflows/release.yml` tag and build a release automatically, so
 merging is the release.
 
@@ -157,6 +192,11 @@ v0.5.0 needed all of these:
 - **Functions outside the runtime table:** the type constructors
   (`typecons.go`) and compiler-resolved functions like `is_ok` don't show up
   in the generator's report unless it is taught about them.
+- **Removed output formats:** the scripts call `super` too. `smoke-test.sh`
+  used `-f table`, which v0.4.0 removed.
+
+Several Go files on `main` aren't gofmt-clean. Run `gofmt -w` only on the
+files you change, and check the diff stays inside your edits.
 
 Steps:
 
@@ -188,7 +228,11 @@ Steps:
    pipes through the `super` on PATH, so put the new release first on PATH.
 8. Set the "Last synchronized" date in `lsp/README.md`. Add a `CHANGELOG.md`
    entry using the Added / Changed / Breaking / Fixed headings.
-9. PR. Merging releases it.
+9. PR. Merging releases it: `release.yml` runs on every push to `main` and
+   tags and builds whenever no `v<Version>.<LSPPatch>` tag exists yet. To
+   avoid two pushes racing to release, let the merge's Release run create
+   the tag before merging another LSP PR
+   (`gh run list -R chrismo/superdb-lsp --workflow release.yml`).
 
 ## Phase 5: asdf-superdb
 
@@ -208,13 +252,35 @@ bumping `.tool-versions` (`superdb NEW`) on a small PR.
 
 Merging isn't the end. Check what users actually get:
 
-- `npm view @chrismo/superkit version` and `npm view superdb-mcp version` show
-  the new releases.
-- A fresh MCP session's `super_info` reports the new superkit and docs
-  version, and `super_help` for the upgrade guide shows the "Changes in vNEW"
-  section.
-- `gh release view -R chrismo/superdb-lsp` shows `vNEW.0` with binaries
-  attached.
+- The registry shows the new `@chrismo/superkit` and `superdb-mcp` versions,
+  and the `vX.Y.Z` tags are on GitHub.
+- The published MCP works. This session's own superdb MCP is whatever
+  `superdb-mcp@latest` was when the session started, so test a fresh process
+  instead: pipe JSON-RPC into `npx -y superdb-mcp@X.Y.Z` with the new `super`
+  first on PATH.
+
+  ```bash
+  { printf '%s\n' \
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"check","version":"0"}}}' \
+      '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"super_info","arguments":{}}}' \
+      '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"super_help","arguments":{"topic":"upgrade"}}}'
+    sleep 8; } | npx -y superdb-mcp@X.Y.Z 2>/dev/null > mcp-out.jsonl
+  ```
+
+  `super_info` must show the new `mcp_version`, runtime and `docs_version`
+  with `runtime_docs_match: true`; `super_help upgrade` must contain
+  "Changes in vNEW". Also call `super_query` on one query that should
+  trigger a new hint.
+- `gh release view -R chrismo/superdb-lsp` shows `vNEW.0` with darwin and
+  linux binaries. Download one, check it against `checksums.txt`, and run
+  `--version`.
+
+Then offer to update chrismo's machine, which otherwise keeps reporting the
+old versions: the global `super` (`asdf set -u superdb NEW`), and
+`~/bin/superdb-lsp`, which is the LSP the MCP finds (`super_info`'s
+`lsp_path`). Back up the old binary before replacing it. Running editors and
+Claude sessions keep the old LSP and MCP until they restart.
 
 Report what is verified versus only merged, and list deferred follow-ups,
 for example upstream issues filed during the work.
