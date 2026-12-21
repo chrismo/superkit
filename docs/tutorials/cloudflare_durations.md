@@ -5,7 +5,7 @@ description: "Parsing Cloudflare edge timestamps, computing request durations, a
 layout: default
 nav_order: 12
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 

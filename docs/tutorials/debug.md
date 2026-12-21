@@ -5,7 +5,7 @@ description: "Guide to the debug operator for tapping pipelines and inspecting i
 layout: default
 nav_order: 3
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 
@@ -452,5 +452,5 @@ cat scores.sup
 super --version
 ```
 ```mdtest-output
-Version: v0.5.0
+Version: v0.6.0
 ```

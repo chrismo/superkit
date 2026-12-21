@@ -5,7 +5,7 @@ description: "Additional subquery patterns including collect-first, fork, and fu
 layout: default
 nav_order: 10
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 

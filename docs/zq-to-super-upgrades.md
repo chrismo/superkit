@@ -4,13 +4,13 @@ name: zq-to-super-upgrades
 description: "Migration guide from zq to SuperDB. Covers all breaking changes and syntax updates."
 layout: default
 nav_order: 3
-superdb_version: "0.5.0"
-last_updated: "2026-11-26"
+superdb_version: "0.6.0"
+last_updated: "2026-12-21"
 ---
 
 # Upgrading zq to super
 
-SuperDB Version 0.5.0
+SuperDB Version 0.6.0
 
 This guide covers all breaking changes between zq and the current SuperDB
 release.
@@ -53,6 +53,7 @@ This table covers ALL breaking changes. Complex items reference detailed section
 | concat/f-strings | errors propagate            | `null` values ignored                    |
 | Binary formats   | BSUP v2 / CSUP              | unified BSUP (0.4.0 can't read old files)|
 | Binary formats   | BSUP (v0.4.0)               | BSUP (0.5.0 can't read 0.4.0 files)      |
+| Binary formats   | BSUP (v0.5.0)               | BSUP (0.6.0 can't read 0.5.0 files)      |
 | grep() case      | `grep('foo', this)` matched `FOO` | `grep('(?i)foo', this)` (v0.5.0+)  |
 | SQL VALUES cols  | `c0`, `c1`                  | `column1`, `column2` (v0.5.0+)           |
 | Database         | pools                       | tables (old databases can't be opened)   |
@@ -67,6 +68,11 @@ This table covers ALL breaking changes. Complex items reference detailed section
 | Type             | `time`                      | `timestamp`                              |
 | Fusion           | `blend` / `unblend()`       | `fuse` / `defuse()`                      |
 | Fusion           | `fuse` / `defuse()`         | `superfuse` / `superdefuse()`            |
+| Fusion types     | `fusion(T)`, `fusion_type()`, `-fusion` | `super(T)`, `super_type()`, `-superfused` (v0.6.0+) |
+| Option condition | `where x` (`x?:bool`)       | `where x ?? false` (v0.6.0+)             |
+| Math on times    | `log(1h)`, `round(1500ms)`  | cast to `::int64`, or `bucket()` (v0.6.0+) |
+| parse_uri()      | absent parts are `null`     | absent parts are absent optional fields (v0.6.0+) |
+| CREATE/DROP TABLE | outputs a status record    | outputs nothing on success (v0.6.0+)     |
 | SUP set/map      | `\|[1,2]\|` / `\|{"a":1}\|`    | `set[1,2]` / `map{"a":1}`                |
 | SUP named type   | `80::(port=uint16)`         | `type port=uint16` then `80::port`       |
 | SUP none         | `_`                         | `none`                                   |
@@ -472,6 +478,196 @@ super -s -c "values 1,2,3 | aggregate cnt:=count() | typeof(cnt)"
 <int64>
 ```
 
+## Changes in v0.6.0
+
+v0.6.0 (2026-12-21) renames fusion types, adds aggregate functions and
+key-value access to tables, and extends static type checking to function
+arguments and conditions. Expect to regenerate saved binary files and
+databases again. The full list is in the
+[upstream release notes](https://github.com/superdb/super/releases/tag/v0.6.0).
+
+```bash
+go install github.com/superdb/super/cmd/super@v0.6.0
+```
+
+### Binary files and databases must be regenerated (breaking)
+
+The BSUP format is now 3.0 and the database version is 9. v0.6.0 can't read
+BSUP files or open databases written by v0.5.0:
+
+```
+$ super -s old.bsup
+old.bsup: version mismatch: expected 3.0, found 2.0
+```
+
+Convert with the v0.5.0 binary first, using SUP in between:
+
+```bash
+super-0.5.0 -s data.bsup > data.sup
+super -o data.bsup data.sup
+
+# a database table
+super-0.5.0 db -s -c "from mytable" > mytable.sup
+```
+
+Then `super db init` a new database, recreate the tables, and load the SUP.
+
+Programs that read BSUP with a client library need a version of the library
+that reads BSUP 3.0.
+
+### Fusion types are now super types (breaking)
+
+Only the names changed. The old ones are gone, not deprecated:
+
+| v0.5.0           | v0.6.0         | Error from the old name              |
+|------------------|----------------|--------------------------------------|
+| `fusion(T)`      | `super(T)`     | parse error                          |
+| `fusion(all)`    | `super(all)`   | parse error                          |
+| `fusion_type(t)` | `super_type(t)`| `no such function`                   |
+| `-fusion`        | `-superfused`  | `flag provided but not defined`      |
+
+The `fuse` and `superfuse` operators and the `defuse()` and `superdefuse()`
+functions keep their names.
+
+### Stricter static type checking (breaking)
+
+These are now compile errors on statically typed input (SUP, BSUP, Parquet,
+Arrow, and literals). JSON and stdin input are dynamic, so they behave as
+before unless you pass `-static`, and `-dynamic` turns the checks off.
+
+- **A field that may be missing, passed to a function.** v0.5.0 gave an error
+  value for the rows without the field:
+
+  ```
+  values {x:1},{a:"b"} | values upper(a)
+  -- v0.5.0: error({message:"upper: error value encountered",...}), "B"
+  -- v0.6.0: field may be missing (consider ok() or ?.)   (compile error)
+
+  values {x:1},{a:"b"} | where has(this, "a") | values upper(a)   -- "B"
+  values {x:1},{a:"b"} | values upper(ok(a) ?? "z")               -- "Z", "B"
+  ```
+
+  `ok(a)` or `this?.a` alone compiles, but `upper()` then gives
+  `error("upper: none value not handled (consider ??)")` for the rows without
+  the field, so add a `??` default.
+
+- **An option used as a condition**, in `where`, `switch` cases, `? :`, and
+  `filter (...)`. In v0.5.0 `where x` on an `x?:bool` field silently dropped
+  every row, even where `x` was `true`:
+
+  ```
+  values {x?:true},{x?:none::bool} | where x
+  -- v0.5.0: (no output)
+  -- v0.6.0: option(bool): option value not handled (consider ??)
+  values {x?:true},{x?:none::bool} | where x ?? false   -- {x?:true}
+  ```
+
+- **A non-Boolean case in a `switch` with no expression**
+  (`boolean type required, encountered type "int64"`). `switch case 1 (...)`
+  never matched in v0.5.0. To compare with a value, give the switch an
+  expression: `switch this case 1 (...)`
+
+### Math functions reject durations and timestamps (breaking)
+
+`log()`, `sqrt()`, `pow()`, `ceil()`, `floor()`, and `round()` used to treat a
+duration or timestamp as a count of nanoseconds. They now give an error
+**value**, so `super` still exits 0:
+
+```
+values round(1500ms)
+-- v0.5.0: 1.5s
+-- v0.6.0: error({message:"round: not a number",on:1.5s})
+```
+
+Use `bucket(1500ms, 1s)` to round a duration down (`1s`), or cast first to do
+math on the nanoseconds: `log((1h)::int64)`. `abs()` still accepts durations
+but not timestamps.
+
+### `parse_uri()` leaves out absent parts (breaking)
+
+The parts a URI doesn't have are now absent optional fields instead of `null`,
+so a `null` test quietly stops matching:
+
+```
+values parse_uri("https://a.com/x") | values port is null
+-- v0.5.0: true
+-- v0.6.0: false
+values parse_uri("https://a.com/x") | values is_ok(port)            -- false
+values parse_uri("https://a.com/x") | values port ?? 443::uint16   -- 443::uint16
+```
+
+JSON output omits the absent parts (v0.5.0 wrote `"port":null`).
+
+### `median` and `quantile` are now aggregate functions
+
+A query that declares its own `fn median(...)` or `fn quantile(...)` compiled
+on v0.5.0. On v0.6.0 the call resolves to the new aggregate and fails
+(`call to aggregate function in non-aggregate context`, or
+`quantile: requires 2 arguments`). Rename the function. The other new
+functions (`hash()`, `exp()`, `get()`, ...) don't have this problem: a `fn` with
+the same name replaces the builtin.
+
+### Results that change without an error
+
+- `CREATE TABLE` and `DROP TABLE` output nothing when they succeed. A failed one
+  still outputs a status record with its `error`. `INSERT` is unchanged
+- `==`, `!=`, `in`, grouping, and `distinct` treat an option as its value.
+  `where x == 1` works on an `x?:int64` field (it was a compile error), and
+  `values some(1), 1 | count() by this` is one group of 2 (it was two groups).
+  `<`, `>`, and arithmetic on an option are still errors; use `??`
+- `switch` with an expression picks the first case that is equal by `==`. In
+  v0.5.0, `case 0` also matched `""` and `null`, and `case 1` didn't match
+  `1::uint8`
+- `greatest()` and `least()` no longer convert every argument to the first
+  one's type: `greatest(1, 2.5)` is `2.5` (was `2`), and `greatest(1s, 2s)` is
+  `2s` (was `2000000000`)
+- `is(x, <T>)` looks inside unions: it's `true` for an `int64` in an
+  `int64|string`, and for a `Rect` in a named union `type Shape=Circle|Rect`
+  (both were `false`). It now agrees with the type assertion `x.(T)`
+- Spreading an empty array no longer adds `none` to the element type:
+  `[...[1], ...[]]` is `[1]` (was `[1]::[int64|none]`)
+- A filter after a join that puts the constant first (`where 2 < left.id`) is no
+  longer applied backwards
+- `null::foo`, for `type foo=string`, is `null::(foo|null)` (it was a garbled
+  value)
+- A missing key on a map gives `error("no such field b")` and `?.` gives `none`,
+  as on a record (v0.5.0 panicked on constant maps)
+- The CSV reader keeps leading spaces inside quoted fields (`" x "`)
+- Nets sort IPv4 before IPv6
+
+### New features in v0.6.0
+
+- **`median()` and `quantile()`** aggregates, exact and interpolated:
+  `quantile(dur, 0.95)`. Without a name, the output field is `p95`
+- **Expressions over aggregates:** `aggregate avg_size:=sum(size)/count() by k`
+- **Tables as key-value stores** (in a database): `get(table, key)` returns the
+  row with that primary key or `none`, and `put(table, row)` adds a row if its
+  key is new and returns a `ref` to it. `deref()` and `resolve()` turn refs back
+  into rows
+- `hash(x)` returns a 16-byte content hash of any value
+- Math: `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()`, `atan2()`,
+  `exp()`, `pi()`
+- `-json.maps` reads JSON objects with many distinct keys (such as objects keyed
+  by ID) as maps
+- Secondary sort keys: `CREATE TABLE ... ORDER BY a, b DESC`
+- `strftime()` supports `%G`, `%g`, and the `-` flag (`%-d`), and `date_part()`
+  accepts part names in any case
+- Float literals without a decimal point, like `1e6`
+
+### Known issues in v0.6.0
+
+Observed while updating this guide:
+
+- A record literal with an untyped optional `none` (`{x:1, y?:none}`) no longer
+  panics, but the field becomes an error value:
+  `{x:1,y:error("none cannot be some")}`. Write `y?:none::int64`
+- `median()` and `quantile()` of durations or timestamps give a plain `float64`
+  of nanoseconds: `values 1s,2s,4s | median(this)` is `2000000000.`
+- Still present from v0.5.0: a parenthesized SQL subquery with `GROUP BY` on the
+  right of `in` fails to compile, casting a record with fields of different
+  types to `map{string:any}` gives an empty map, and `full outer join` behaves
+  like a left join. The [v0.5.0 list](#known-issues-in-v050) has workarounds
+
 ## Changes in v0.5.0
 
 v0.5.0 (2026-11-25) makes the type checker stricter and comparisons
@@ -571,8 +767,8 @@ values {id, threat: has(this, "threat") ? ok(threat) ?? "" : ""}
 -- v0.5.0: {id:1,threat:""}, and the real value where a record has it
 
 -- as a reusable function
-fn get(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
-values {id, threat: get(this, "threat", "")}
+fn field_or(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
+values {id, threat: field_or(this, "threat", "")}
 ```
 
 `where has(this, "threat")` keeps only records with the field; `is_ok(threat)`
@@ -678,7 +874,7 @@ values (1,2)
   expression have a value", keep using `is_ok(x)`
 - **Record/map casts:** `{a:1}::map{string:int64}` is `map{"a":1}`, and a map
   casts back to a record (see Known issues for `map{string:any}`)
-- `supertypeof()` (the type including fusion types, which `typeof()` leaves
+- `supertypeof()` (the type including fusion types, now super types, which `typeof()` leaves
   out) and type constructors: `array_type()`, `map_type()`, `record_type()`,
   `union_type()`, `option_type()`, and more
 - **Materialized subqueries** run once and are reused:
@@ -691,10 +887,11 @@ values (1,2)
 
 ### Known issues in v0.5.0
 
-Observed while updating this guide:
+Observed while updating this guide. Only the first has changed in v0.6.0:
 
 - A record literal with an untyped optional `none` (`{x:1, y?:none}`) still
-  panics. Write `y?:none::int64`
+  panics. Write `y?:none::int64`. (v0.6.0 gives an error value instead of a
+  panic)
 - A parenthesized SQL subquery with `GROUP BY` on the right of `in` fails to
   compile: `where score in (select max(score) from "f.json" group by date)`
   gives `none|{max:any}: none not handled`. Use an array subquery,
@@ -781,7 +978,8 @@ super db -s -c "CREATE TABLE logs (ts timestamp, msg string) ORDER BY ts DESC"
 ```
 
 Each statement in a `super db -c` script outputs a status record, so scripts
-that expected no output need to discard it:
+that expected no output need to discard it (as of v0.6.0, a successful
+`CREATE TABLE` or `DROP TABLE` outputs nothing):
 
 ```
 $ super db -s -c "CREATE TABLE t (x int64); INSERT INTO t VALUES (1)"
@@ -963,7 +1161,8 @@ unflatten([unnest flatten(r) | {path, value: f(value)}])
 - `join` no longer treats two `null` keys as matching
 - `grep()` and search expressions no longer match field names
 - `typeof()` returns the subtype of a fusion value. Fusion values are
-  auto-defused in every output format except BSUP (use `-fusion` to see them)
+  auto-defused in every output format except BSUP (use `-fusion` to see them;
+  `-superfused` as of v0.6.0)
 - Type fusion: a field absent from some inputs gets a `T|missing` union
   instead of becoming optional (`optionize()` converts it). An empty array,
   set, or map has element type `none` (`typeof([])` is `<[none]>`)
@@ -995,7 +1194,8 @@ unflatten([unnest flatten(r) | {path, value: f(value)}])
 ### Known issues in v0.4.0
 
 These were observed while updating this guide and may be upstream bugs. All
-but the `y?:none` panic and `full outer join` were fixed in v0.5.0:
+but the `y?:none` panic (fixed in v0.6.0) and `full outer join` were fixed in
+v0.5.0:
 
 - Subtracting two timestamps returns a `timestamp` (`1970-01-01T00:00:04Z`)
   instead of a `duration` (`4s`), a regression of upstream #1792. Cast it:

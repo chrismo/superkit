@@ -5,7 +5,7 @@ description: "Guide to the unnest operator including nested unnest...into patter
 layout: default
 nav_order: 9
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 
@@ -115,5 +115,5 @@ seq 1 3 | super -s -c "
 super --version
 ```
 ```mdtest-output
-Version: v0.5.0
+Version: v0.6.0
 ```

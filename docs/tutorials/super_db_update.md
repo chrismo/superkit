@@ -5,7 +5,7 @@ description: "Workarounds for updating data in a SuperDB database table."
 layout: default
 nav_order: 11
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 
@@ -13,7 +13,7 @@ last_updated: "2026-11-26"
 
 As of v0.4.0, a SuperDB database supports SQL `CREATE TABLE`, `INSERT INTO`,
 and `DROP TABLE`, but not `UPDATE` or `DELETE` statements (still true in
-v0.5.0). (In-place updates
+v0.6.0). (In-place updates
 are tracked in [GitHub Issue #4024](https://github.com/brimdata/super/issues/4024).)
 Until then, an update is a separate `load` and `delete`.
 
@@ -23,8 +23,8 @@ no data at all.
 
 > Database _pools_ were renamed _tables_ in v0.4.0. Each release since has
 > changed the on-disk format, so a database made by an earlier release can't be
-> opened (v0.5.0 reports `version mismatch: expected 2.0, found 1.0` for a
-> v0.4.0 database). Reload it from the original data. See the
+> opened (v0.6.0 reports `version mismatch: expected 3.0, found 2.0` for a
+> v0.5.0 database). Reload it from the original data. See the
 > [upgrade guide](../zq-to-super-upgrades/).
 
 ## Setup
@@ -37,16 +37,16 @@ command so they don't touch your global attachment. Interactively, you'd run
 super db init -q ./mydb
 super db -attach ./mydb -s -c "
   CREATE TABLE readings (id int64 NOT NULL, foo int64, ts timestamp)
-" | super -s -c 'values {kind,table:info.table,error}' -
+"
 ```
 ```mdtest-output
-{kind:"create_table",table:"readings",error:null}
 ```
 
-SQL statements against a database output a status record per statement. The
-example above trims it down to the stable fields.
+A successful `CREATE TABLE` or `DROP TABLE` prints nothing (before v0.6.0 they
+printed a status record). A failed one still prints a record with its `error`.
 
-Insert a first reading:
+`INSERT` always prints a status record. This example trims it down to the
+stable fields while inserting a first reading:
 
 ```mdtest-command
 super db -attach ./mydb -s -c "
@@ -120,5 +120,5 @@ super db -attach ./mydb -s -c "
 super --version
 ```
 ```mdtest-output
-Version: v0.5.0
+Version: v0.6.0
 ```

@@ -4,8 +4,8 @@ name: superdb-expert
 description: "Expert guide for SuperDB queries and data transformations. Covers syntax, patterns, and best practices."
 layout: default
 nav_order: 2
-superdb_version: "0.5.0"
-last_updated: "2026-11-26"
+superdb_version: "0.6.0"
+last_updated: "2026-12-21"
 ---
 
 # SuperDB Expert Guide
@@ -43,12 +43,15 @@ binary rather than relying on old Zed/zq examples.
   - `-f line` for clean number formatting without type decorators
   - `-static` statically type-checks all inputs; `-dynamic` turns it off
   - `-unbuffered` flushes each result as soon as it's ready
-  - `-fusion` shows fusion values in SUP output (otherwise auto-defused)
+  - `-superfused` shows super values in SUP output (otherwise auto-defused).
+    This was `-fusion` before v0.6.0
   - `-csv.delim ';'` sets the CSV field delimiter
   - `-json.inputcapbytes` caps the bytes of JSON input per batch (v0.5.0+;
     16 MB by default) so inputs with large values use less memory
-- BSUP files and databases written by v0.4.0 or earlier can't be read by
-  v0.5.0 (`version mismatch: expected 2.0, found 1.0`). Regenerate them from
+  - `-json.maps` reads JSON objects that have many distinct keys (e.g. objects
+    keyed by ID) as maps rather than records (v0.6.0+)
+- BSUP files and databases written by v0.5.0 or earlier can't be read by
+  v0.6.0 (`version mismatch: expected 3.0, found 2.0`). Regenerate them from
   their sources
 
 #### Input format comes from the file extension (v0.4.0+)
@@ -85,7 +88,8 @@ super -static -s -c 'select l.id, r.name from "a.json" l join "b.json" r on l.id
 ```
 
 On statically typed input, referencing a field that may be absent is a
-compile-time error (`field may be missing (consider ok())`); see
+compile-time error (`field may be missing (consider ok() or ?.)`), including
+when it's a function argument such as `upper(a)` (v0.6.0+); see
 [Missing Fields, `ok()`, and None](#missing-fields-ok-and-none).
 
 #### Removed switches
@@ -123,7 +127,9 @@ compile-time error (`field may be missing (consider ok())`); see
    is `true`). `compare(a, b)` still accepts any two types. Other new compile
    errors: arithmetic on a union with a non-numeric member (see
    [type assertions](#type-assertions-match-and-narrowing-v050)) and `LIKE` on
-   a non-string (`expected type string`).
+   a non-string (`expected type string`). As of v0.6.0, `==`, `!=`, and `in`
+   treat an option as its value, so `where x == 1` works on an optional `x`;
+   `<` and `>` still need `x ?? default`.
 
 ## Language Syntax Reference
 
@@ -264,6 +270,14 @@ switch
   case true ( put a:=-1 )
 ```
 
+Without an expression, every case must be a Boolean (v0.6.0+; `switch case 1`
+is a compile error). To match values, give the switch an expression. The first
+case equal by `==` wins:
+
+```
+switch status case 200 ( put ok:=true ) default ( put ok:=false )
+```
+
 **Adding fields with switch:**
 Use `put field:='value'` to add new fields to records:
 
@@ -333,6 +347,7 @@ Group and aggregate data:
 ```
 aggregate count:=count(), sum:=sum(amount) by category
 summarize avg(value), max(value) by group
+aggregate avg_size:=sum(size)/count() by kind   -- expressions, v0.6.0+
 ```
 
 #### sort
@@ -467,7 +482,7 @@ echo '{id:1,person_id:1,exercise:"tango"}
 {id:4,person_id:2,exercise:"cooking"}' > exercises.sup
 
 # joins supported: left, right, inner, anti
-# FULL OUTER JOIN isn't supported yet and silently behaves like LEFT (v0.5.0)
+# FULL OUTER JOIN isn't supported yet and silently behaves like LEFT (v0.6.0)
 # -static is needed because people.json is a dynamic (JSON) input
 super -static -s -c "
   select * from people.json people
@@ -618,9 +633,13 @@ values {a:1,b:"x"}::map{string:int64|string}
 -- => map{"a":1,"b":"x"}
 ```
 
-Name the value type of the map. In v0.5.0, casting a record whose fields have
+Name the value type of the map. As of v0.6.0, casting a record whose fields have
 different types to `map{string:any}` gives an empty map
 (`map{}::map{string:int64|string}`), so spell out the union instead.
+
+A dot on a map with string keys works as on a record (v0.6.0+): `m.b` is
+`error("no such field b")` when the key is missing, and `m?.b ?? 0` supplies a
+default.
 
 To build a Record from key/value rows,
 collect `{path,value}` pairs and `unflatten` them:
@@ -648,8 +667,8 @@ Most aggregate functions need `this` passed in explicitly:
 
 - **Implicit** (no argument): `count()`
 - **Explicit**: `and(this)`, `any(this)`, `array_agg(this)`, `avg(this)`,
-  `collect(this)`, `dcount(this)`, `fuse(this)`, `max(this)`, `min(this)`,
-  `or(this)`, `sum(this)`, `union(this)`
+  `collect(this)`, `dcount(this)`, `fuse(this)`, `max(this)`, `median(this)`,
+  `min(this)`, `or(this)`, `quantile(this, 0.95)`, `sum(this)`, `union(this)`
 - **Oddball**: `collect_map(map{key:val})` — needs a Map Expression, not `this`
 
 `collect()`, `array_agg()`, and `union()` keep `null` values, and `collect()`
@@ -776,7 +795,7 @@ values 80::port
 
 - Recursive types: `type JSON=string|float64|bool|null|[JSON]|map{string:JSON}`
 - Native `uuid` type: `'0190a6d4-3e2b-7b3c-8f2a-0a1b2c3d4e5f'::uuid`
-- `any` is a type that any value can be cast to (it becomes a `fusion(all)`)
+- `any` is a type that any value can be cast to (it becomes a `super(all)`)
 - Reserved SQL types (`date`, `time`, `interval`, `decimal`, `int128`,
   `geometry`, `geography`) exist but casting to them errors with
   "type not yet implemented"
@@ -790,9 +809,9 @@ values 80::port
   also `map_type({key:<string>,value:<int64>})`,
   `union_type([<int64>,<string>])`, `option_type(<int64>)`,
   `record_type({a:<int64>})`, `set_type()`, `enum_type()`, `error_type()`,
-  `fusion_type()`, and `named_type()`
-- `supertypeof(x)` (v0.5.0+) is like `typeof(x)` but keeps fusion types
-  (`<{a:int64,b:fusion(string|missing)}>` after `superfuse`, where `typeof`
+  `super_type()` (`fusion_type()` before v0.6.0), and `named_type()`
+- `supertypeof(x)` (v0.5.0+) is like `typeof(x)` but keeps super types
+  (`<{a:int64,b:super(string|missing)}>` after `superfuse`, where `typeof`
   gives each value's own type)
 - Every type has an order (v0.5.0+): `<`, `>`, `sort`, and `compare()` order
   bools (`false < true`), arrays, records, maps, and so on. NaN sorts after all
@@ -847,8 +866,8 @@ optional field holds a *typed* `none`:
 {x:1, y?:none::int64}     # y is optional and absent
 ```
 
-A bare `y?:none` in a record literal still crashes v0.5.0
-(`panic: (*super.TypeOfNone)`), so always give `none` a type.
+Always give `none` a type in a record literal. A bare `y?:none` gives
+`y:error("none cannot be some")` in v0.6.0 (and panicked before that).
 
 An option value must be unwrapped before you use it. Arithmetic on it fails
 with `none not handled (consider ?? or ?.)`. Use `??` (none coalescing) and
@@ -863,6 +882,11 @@ values {x:1, y?:{z:1}}, {x:2, y?:none::{z:int64}} | values y?.z ?? -1
 -- => 1
 -- => -1
 ```
+
+An option can't be a condition either: `where x` on an `x?:bool` field is a
+compile error as of v0.6.0 (v0.5.0 silently dropped every row). Write
+`where x ?? false`. The same goes for `switch` cases, `x ? a : b`, and
+`filter (x)`.
 
 `??` also replaces `null`: `null ?? 5` is `5`. JSON output omits fields whose
 value is `none`.
@@ -921,11 +945,23 @@ values {id, threat:has(this, "threat") ? ok(threat) ?? "" : ""}
 -- => {id:1,threat:""}
 
 -- as a reusable function
-fn get(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
-values {id, threat:get(this, "threat", "")}
+fn field_or(r, name, d): (has(r, name) ? ok(r[name]) ?? d : d)
+values {id, threat:field_or(this, "threat", "")}
 
 -- keep records that have a field (replaces where is_ok(x))
 where has(this, "threat")
+```
+
+As of v0.6.0, passing a field that may be missing to a function is also a
+compile error on static input. Filter with `has()`, or supply a default; `ok()`
+alone hands the function a `none`, which is an error value:
+
+```
+values {x:1},{a:"b"} | where has(this, "a") | values upper(a)
+-- => "B"
+values {x:1},{a:"b"} | values upper(ok(a) ?? "z")
+-- => "Z"
+-- => "B"
 ```
 
 `-dynamic` turns off static checking and restores the lenient behavior;
@@ -933,7 +969,11 @@ JSON and stdin inputs are dynamic by default.
 
 In SQL, a reference to a missing field evaluates to `null`.
 
-#### Fusion types
+#### Super types (fusion types)
+
+v0.6.0 renamed _fusion types_ to _super types_: `fusion(T)` is now `super(T)`,
+`fusion_type()` is `super_type()`, and the `-fusion` flag is `-superfused`. The
+old names are errors. The operators and functions below kept their names.
 
 The fusion names were swapped in v0.4.0, restoring what `fuse` meant before
 v0.3.0:
@@ -942,7 +982,7 @@ v0.3.0:
 |------------------|--------------|--------------------------------------------------|
 | `fuse`           | `blend`      | merges types into one common type (unions)       |
 | `defuse()`       | `unblend()`  | reverses `fuse`                                  |
-| `superfuse`      | `fuse`       | produces fusion values (value + original type)   |
+| `superfuse`      | `fuse`       | produces super values (value + original type)    |
 | `superdefuse()`  | `defuse()`   | reverses `superfuse`                             |
 
 A query that still uses `fuse` or `defuse()` runs, but now does what `blend`
@@ -971,13 +1011,13 @@ As of v0.5.0, `optionize()` treats a `null` in a field's type like a missing
 field: `optionize(<{a:int64,b:string|null}>)` is also `<{a:int64,b?:string}>`
 (v0.4.0 left it as `b:string|null`).
 
-Fusion values are auto-defused in every output format except BSUP, so
-`superfuse` output looks like its input unless you pass `-fusion`:
+Super values are auto-defused in every output format except BSUP, so
+`superfuse` output looks like its input unless you pass `-superfused`:
 
 ```bash
-super -fusion -s -c 'values {a:1}, {a:2, b:"hello"} | superfuse'
-# => {a:1,b:fusion(missing::(string|missing),<missing>)}
-# => {a:2,b:fusion("hello"::(string|missing),<string>)}
+super -superfused -s -c 'values {a:1}, {a:2, b:"hello"} | superfuse'
+# => {a:1,b:super(missing::(string|missing),<missing>)}
+# => {a:2,b:super("hello"::(string|missing),<string>)}
 ```
 
 An empty array, set, or map now has element type `none` (`typeof([])` is
@@ -1026,6 +1066,11 @@ queries cast the result with `::duration`; that cast is harmless.
 unchanged, and it rounds down (not up) before 1970 and for negative durations
 (`bucket(-90s, 1m)` is `-2m`).
 
+As of v0.6.0, `round()`, `floor()`, `ceil()`, `log()`, `sqrt()`, and `pow()`
+reject durations and timestamps with an error value
+(`error({message:"round: not a number",on:1.5s})`). Use `bucket()` to round a
+duration, or cast it to `::int64` nanoseconds first.
+
 ### Grok Pattern Parsing
 
 Parse unstructured strings into structured records using predefined grok patterns:
@@ -1068,12 +1113,12 @@ Use the spread operator.
 
 ```bash
 super -s -c "{a:[], b:[]} | [...a, ...b]" # => []
-super -s -c "{a:[1], b:[]} | [...a, ...b]" # => [1]::[int64|none]
+super -s -c "{a:[1], b:[]} | [...a, ...b]" # => [1]
 super -s -c "{a:[1], b:[2,3]} | [...a, ...b]" # => [1,2,3]
 ```
 
-Spreading an empty array mixes its `none` element type into the result's
-type, as the second example shows.
+In v0.4.0 and v0.5.0, spreading an empty array mixed its `none` element type
+into the result, so the second example gave `[1]::[int64|none]`.
 
 Records spread with `{...}`, not `[...]`:
 
@@ -1116,8 +1161,9 @@ printf 'x\ny\n' | super -s -c 'values args' -- -
 ## Persistent Database (Tables)
 
 v0.4.0 renamed database _pools_ to _tables_ and added SQL DDL. Databases from
-earlier releases can't be opened, and v0.5.0 can't open v0.4.0 databases
-either (`version mismatch: expected 2.0, found 1.0`). Re-create and reload them.
+earlier releases can't be opened, and neither v0.5.0 nor v0.6.0 can open the
+previous release's (`version mismatch: expected 3.0, found 2.0`). Re-create and
+reload them.
 
 ```bash
 super db init ./mydb          # create a database
@@ -1137,8 +1183,10 @@ super db ls
 super db -attach ./otherdb -s -c "from t"   # one-off database for one command
 ```
 
-- Each SQL statement outputs a status record (`kind`, `stmt`, `info`, `error`, ...)
-- `CREATE TABLE ... ORDER BY col` sets a sort key; tables are unsorted by default
+- `INSERT` outputs a status record (`kind`, `stmt`, `info`, `error`, ...). As of
+  v0.6.0, `CREATE TABLE` and `DROP TABLE` output one only when they fail
+- `CREATE TABLE ... ORDER BY col` sets a sort key; tables are unsorted by default.
+  Secondary keys work as of v0.6.0: `ORDER BY a, b DESC`
 - Values loaded into a typed table are cast to its type, and nothing is
   committed if any value can't be cast
 - `CREATE SUPER TABLE` makes a table of any SuperSQL type, such as a sum type
@@ -1157,6 +1205,25 @@ super db -s -c "
   insert into events from raw
 "
 ```
+- **Key-value access (v0.6.0+):** a table's first sort key is its primary key.
+  `get(table, key)` returns that row or `none`. `put(table, row)` adds the row
+  only if its key is new, and returns a `ref` to it either way. It never
+  replaces a row. `deref(ref)` returns the row, and `resolve(x)` replaces every
+  ref inside `x` with its row:
+
+```
+CREATE TABLE users (id int64 NOT NULL, name string) ORDER BY id;
+INSERT INTO users VALUES (1,'ann'), (2,'bo');
+
+values get("users", 1)
+-- => {id:1,name:"ann"}
+values get("users", 9)?.name ?? "nobody"
+-- => "nobody"
+values {o:1, u:put("users", {id:2,name:"q"})} | values resolve(this)
+-- => {o:1,u:{id:2,name:"bo"}}
+```
+
+- `hash(x)` (v0.6.0+) gives a 16-byte content hash to use as a key
 - `DROP TABLE` removes a table. `UPDATE` and `DELETE` statements aren't
   supported yet, so use `super db delete -where` (see the
   [Updating Data tutorial](tutorials/super_db_update))
@@ -1365,12 +1432,12 @@ sample size is 100 records; `infer 0` analyzes all input.
 ### `defuse` and `superdefuse` functions
 
 These reverse the effects of `fuse` and `superfuse` (the names swapped in
-v0.4.0; see [Fusion types](#fusion-types)):
+v0.4.0; see [Super types](#super-types-fusion-types)):
 
 - `defuse(val)` — reverses `fuse` (formerly `unblend()`) by removing union
   types and eliminating optional fields without values
 - `superdefuse(val)` — reverses `superfuse` (formerly `defuse()`) by converting
-  fusion values back to their original types
+  super values back to their original types
 
 ### Rounding Numbers
 
@@ -1390,6 +1457,7 @@ super -s -c "values (1234.567 * 10)::int64 / 10.0" # outputs: 1234.5 (1 decimal)
 **Key points:**
 
 - `round(value)` only rounds to nearest integer, no decimal places parameter
+- `round()` takes numbers only; for a duration use `bucket()` (v0.6.0+)
 - For rounding to N decimals: multiply by 10^N, cast to int64, divide by 10^N
 - Cast to `::int64` truncates decimals (doesn't round)
 - Don't wrap the whole expression in parentheses: `values ((...))` is a SQL
@@ -1527,6 +1595,21 @@ in expression context (e.g., `put row:=count()`) is an error:
 
 ```
 call to aggregate function in non-aggregate context
+```
+
+`median(x)` and `quantile(x, 0.95)` are aggregates as of v0.6.0. They're exact,
+interpolate between the two nearest values, and return a `float64` (for
+durations and timestamps, that's a bare count of nanoseconds). A query can no
+longer declare its own `fn median` or `fn quantile`.
+
+An output can combine aggregates (v0.6.0+):
+
+```
+values {k:"a",size:10},{k:"a",size:20},{k:"b",size:5}
+| aggregate avg_size:=sum(size)/count(), p95:=quantile(size, 0.95) by k
+| sort k
+-- => {k:"a",avg_size:15,p95:19.5}
+-- => {k:"b",avg_size:5,p95:5.}
 ```
 
 This was changed in [PR #6355](https://github.com/brimdata/super/pull/6355).
