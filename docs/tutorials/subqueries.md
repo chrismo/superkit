@@ -5,7 +5,7 @@ description: "Examples of correlated subqueries and derived table patterns in Su
 layout: default
 nav_order: 7
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 
@@ -261,7 +261,7 @@ super -static -s -c '
 
 The piped approach also works — filter first, then join to get usernames.
 The SQL subquery goes in square brackets, which collects its rows into an
-array for `in` to search. (In v0.5.0, a parenthesized SQL subquery with
+array for `in` to search. (As of v0.6.0, a parenthesized SQL subquery with
 `GROUP BY` on the right of `in` fails to compile with
 `none|{...}: none not handled`.)
 ```mdtest-command
@@ -286,5 +286,5 @@ super -s -c '
 super --version
 ```
 ```mdtest-output
-Version: v0.5.0
+Version: v0.6.0
 ```

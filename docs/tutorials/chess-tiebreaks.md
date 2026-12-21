@@ -5,7 +5,7 @@ description: "End-to-end tutorial parsing PGN chess data to find tie-break games
 layout: default
 nav_order: 2
 parent: Tutorials
-superdb_version: "0.5.0"
+superdb_version: "0.6.0"
 last_updated: "2026-11-26"
 ---
 
@@ -234,5 +234,5 @@ super -s -c "
 super --version
 ```
 ```mdtest-output
-Version: v0.5.0
+Version: v0.6.0
 ```

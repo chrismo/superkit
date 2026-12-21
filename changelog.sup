@@ -1,4 +1,17 @@
 {
+    date: "2026-12-21",
+    version: "0.6.0",
+    super_version: "v0.6.0",
+    items: [
+        "docs: update all docs, tutorials, and recipes to target SuperDB v0.6.0; every mdtest re-run against the v0.6.0 release binary, and the other fenced examples compared between v0.5.0 and v0.6.0",
+        "docs: add v0.6.0 breaking changes to upgrade guide (BSUP 3.0 and database version 9, fusion types renamed super types, stricter static typing of function arguments and conditions, math functions reject durations and timestamps, parse_uri() optional fields, median/quantile names, silent CREATE/DROP TABLE)",
+        "docs: add v0.6.0 features to expert guide (median(), quantile(), expressions over aggregates, get()/put()/deref()/resolve() on tables, hash(), -json.maps, secondary sort keys)",
+        "docs: document v0.6.0 known issues (y?:none literal gives an error value instead of a panic, median() of durations is a bare float64, plus the v0.5.0 issues that remain)",
+        "docs: super_db_update tutorial no longer expects a status record from CREATE TABLE",
+        "docs: rename the example helper get() to field_or(), since get() is a builtin as of v0.6.0"
+    ]
+}
+{
     date: "2026-11-26",
     version: "0.5.0",
     super_version: "v0.5.0",
