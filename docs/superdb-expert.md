@@ -866,8 +866,10 @@ optional field holds a *typed* `none`:
 {x:1, y?:none::int64}     # y is optional and absent
 ```
 
-Always give `none` a type in a record literal. A bare `y?:none` gives
-`y:error("none cannot be some")` in v0.6.0 (and panicked before that).
+An option can't hold a plain `none`, so always give it a type. `y?:none` is
+`y:error("none cannot be some")` (v0.6.0+; it panicked before that). The same
+goes for `ok()` and `?.`, which give a plain `none` for a missing field, so cast
+the result: `{a, y?:ok(b)::int64}`.
 
 An option value must be unwrapped before you use it. Arithmetic on it fails
 with `none not handled (consider ?? or ?.)`. Use `??` (none coalescing) and

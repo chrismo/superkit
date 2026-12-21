@@ -607,6 +607,19 @@ on v0.5.0. On v0.6.0 the call resolves to the new aggregate and fails
 functions (`hash()`, `exp()`, `get()`, ...) don't have this problem: a `fn` with
 the same name replaces the builtin.
 
+### A bare `none` in an optional field is an error value
+
+`{x:1, y?:none}` panicked in v0.4.0 and v0.5.0. Now the field is
+`error("none cannot be some")`, because an option needs a type for its `none`.
+This also happens when the value comes from `ok()` or `?.`, so cast the result:
+
+```
+values {a:1},{a:2,b:3} | values {a, y?:this?.b}
+-- {a:1,y:error("none cannot be some")}, {a:2,y?:3}
+values {a:1},{a:2,b:3} | values {a, y?:ok(b)::int64}
+-- {a:1,y?:none::int64}, {a:2,y?:3}
+```
+
 ### Results that change without an error
 
 - `CREATE TABLE` and `DROP TABLE` output nothing when they succeed. A failed one
@@ -658,9 +671,12 @@ the same name replaces the builtin.
 
 Observed while updating this guide:
 
-- A record literal with an untyped optional `none` (`{x:1, y?:none}`) no longer
-  panics, but the field becomes an error value:
-  `{x:1,y:error("none cannot be some")}`. Write `y?:none::int64`
+- `super -s` can write SUP that it can't read back: the elements of an array of a
+  union of named types lose their type names when the array is inside another
+  named type ([#7860](https://github.com/superdb/super/issues/7860))
+- A write that fails partway (`-o` with `parquet`, `arrows`, or `csv`) exits 1 but
+  leaves a readable partial file, replacing any existing one. Check the exit
+  code ([#7861](https://github.com/superdb/super/issues/7861))
 - `median()` and `quantile()` of durations or timestamps give a plain `float64`
   of nanoseconds: `values 1s,2s,4s | median(this)` is `2000000000.`
 - Still present from v0.5.0: a parenthesized SQL subquery with `GROUP BY` on the
@@ -890,8 +906,8 @@ values (1,2)
 Observed while updating this guide. Only the first has changed in v0.6.0:
 
 - A record literal with an untyped optional `none` (`{x:1, y?:none}`) still
-  panics. Write `y?:none::int64`. (v0.6.0 gives an error value instead of a
-  panic)
+  panics. Write `y?:none::int64`. (Fixed in v0.6.0, which gives an
+  error value)
 - A parenthesized SQL subquery with `GROUP BY` on the right of `in` fails to
   compile: `where score in (select max(score) from "f.json" group by date)`
   gives `none|{max:any}: none not handled`. Use an array subquery,
